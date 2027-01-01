@@ -7,7 +7,7 @@
 **Audit and enforce GitHub branch/tag rulesets, CODEOWNERS, branch hygiene, and repo security settings in bulk.**
 
 [![CI](https://github.com/psenger/github-ruleset-auditor/actions/workflows/ci.yml/badge.svg)](https://github.com/psenger/github-ruleset-auditor/actions/workflows/ci.yml)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![Coverage gate 90%](https://img.shields.io/badge/coverage%20gate-90%25+-brightgreen.svg)](./pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
@@ -45,7 +45,7 @@ you apply modern GitHub Rulesets (plus optional tag protection and
 
 ### Prerequisites
 
-- Python 3.8+ with `pip` (CI tests 3.10, 3.11, and 3.12)
+- Python 3.10+ with `pip` (CI tests 3.10, 3.11, and 3.12)
 - A GitHub token with `public_repo` (public repos) or `repo` (private/all) scope
 
 ### Install
