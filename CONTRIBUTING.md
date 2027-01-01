@@ -91,7 +91,7 @@ Branch prefixes used in this repository:
 
 ### Prerequisites
 
-- **Python:** `>=3.8` per [pyproject.toml](./pyproject.toml) (CI tests
+- **Python:** `>=3.10` per [pyproject.toml](./pyproject.toml) (CI tests
   **3.10**, **3.11**, and **3.12**).
 - **pip** (or `uv`) and **git**.
 - Optional: GitHub CLI (`gh`) for read-only inspection and PR creation.
