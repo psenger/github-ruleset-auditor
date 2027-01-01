@@ -96,6 +96,9 @@ class TestRulesetDetection:
 
         assert len(rulesets) == 1
         assert rulesets[0]["name"] == "protection-rule"
+        mock_get.assert_called_once()
+        _, kwargs = mock_get.call_args
+        assert kwargs.get("params") == {"includes_parents": "true"}
 
     @patch("requests.get")
     def test_get_repo_rulesets_404_returns_empty(self, mock_get):
@@ -145,6 +148,84 @@ class TestRulesetDetection:
 
         assert result["has_ruleset"] is True
         assert result["ruleset_name"] == "main-protection"
+        assert result["is_active"] is True
+        assert result["missing_rules"] == ["deletion", "non_fast_forward", "pull_request"]
+        assert result["is_fully_protected"] is False
+
+    @patch.object(GitHubRulesetAuditor, "get_repo_rulesets")
+    @patch.object(GitHubRulesetAuditor, "get_ruleset_details")
+    def test_check_default_branch_ruleset_fully_protected(self, mock_details, mock_rulesets):
+        """Should mark active ruleset with all required rules as fully protected."""
+        mock_rulesets.return_value = [{"id": 123, "name": "main-protection"}]
+        mock_details.return_value = {
+            "id": 123,
+            "name": "main-protection",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+            "rules": [
+                {"type": "deletion"},
+                {"type": "non_fast_forward"},
+                {"type": "pull_request"},
+            ],
+            "bypass_actors": [],
+        }
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_default_branch_ruleset("owner", "repo", "main")
+
+        assert result["is_active"] is True
+        assert result["missing_rules"] == []
+        assert result["is_fully_protected"] is True
+
+    @patch.object(GitHubRulesetAuditor, "get_repo_rulesets")
+    @patch.object(GitHubRulesetAuditor, "get_ruleset_details")
+    def test_check_default_branch_ruleset_evaluate_is_not_active(self, mock_details, mock_rulesets):
+        """Ruleset in evaluate mode should not be marked active."""
+        mock_rulesets.return_value = [{"id": 123, "name": "main-protection"}]
+        mock_details.return_value = {
+            "id": 123,
+            "name": "main-protection",
+            "enforcement": "evaluate",
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+            "rules": [
+                {"type": "deletion"},
+                {"type": "non_fast_forward"},
+                {"type": "pull_request"},
+            ],
+            "bypass_actors": [],
+        }
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_default_branch_ruleset("owner", "repo", "main")
+
+        assert result["has_ruleset"] is True
+        assert result["is_active"] is False
+        assert result["is_fully_protected"] is False
+
+    @patch("requests.get")
+    def test_get_legacy_branch_protection_found(self, mock_get):
+        """Should detect legacy branch protection when API returns 200."""
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"enforce_admins": {"enabled": True}}
+        mock_get.return_value = mock_response
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.get_legacy_branch_protection("owner", "repo", "main")
+
+        assert result["has_legacy_protection"] is True
+
+    @patch("requests.get")
+    def test_get_legacy_branch_protection_not_found(self, mock_get):
+        """Should return False when API returns 404."""
+        mock_response = Mock()
+        mock_response.status_code = 404
+        mock_get.return_value = mock_response
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.get_legacy_branch_protection("owner", "repo", "main")
+
+        assert result["has_legacy_protection"] is False
 
     @patch.object(GitHubRulesetAuditor, "get_repo_rulesets")
     def test_check_default_branch_ruleset_no_rulesets(self, mock_rulesets):
@@ -189,6 +270,137 @@ class TestRulesetCreation:
 
         assert result["success"] is False
         assert "error" in result
+
+    @patch("requests.post")
+    def test_create_default_ruleset_codeowners_and_bypass_mode(self, mock_post):
+        """Should forward require_code_owner_review and bypass_mode options."""
+        mock_response = Mock()
+        mock_response.status_code = 201
+        mock_response.json.return_value = {"id": 999}
+        mock_post.return_value = mock_response
+
+        auditor = GitHubRulesetAuditor("test_token")
+        auditor.authenticated_user_id = 12345
+        auditor.create_default_ruleset(
+            "owner",
+            "repo",
+            require_code_owner_review=True,
+            bypass_mode="pull_request",
+        )
+
+        _, kwargs = mock_post.call_args
+        payload = kwargs["json"]
+        pr_rule = next(r for r in payload["rules"] if r["type"] == "pull_request")
+        assert pr_rule["parameters"]["require_code_owner_review"] is True
+        assert payload["bypass_actors"][0]["bypass_mode"] == "pull_request"
+
+
+class TestCodeowners:
+    """Test CODEOWNERS detection, validation, and creation."""
+
+    @patch("requests.get")
+    def test_check_codeowners_valid(self, mock_get):
+        """Should detect CODEOWNERS and report no validation errors."""
+        found_resp = Mock(status_code=200)
+        found_resp.json.return_value = {"sha": "abc123"}
+        errors_resp = Mock(status_code=200)
+        errors_resp.json.return_value = {"errors": []}
+        mock_get.side_effect = [found_resp, errors_resp]
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_codeowners("owner", "repo")
+
+        assert result["has_codeowners"] is True
+        assert result["codeowners_path"] == ".github/CODEOWNERS"
+        assert result["codeowners_errors"] == []
+        assert result["sha"] == "abc123"
+
+    @patch("requests.get")
+    def test_check_codeowners_with_errors(self, mock_get):
+        """Should return validation errors when reported by GitHub."""
+        not_found = Mock(status_code=404)
+        found_resp = Mock(status_code=200)
+        found_resp.json.return_value = {"sha": "def456"}
+        errors_resp = Mock(status_code=200)
+        errors_resp.json.return_value = {"errors": [{"message": "Unknown owner"}]}
+        mock_get.side_effect = [not_found, found_resp, errors_resp]
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_codeowners("owner", "repo")
+
+        assert result["has_codeowners"] is True
+        assert result["codeowners_path"] == "CODEOWNERS"
+        assert len(result["codeowners_errors"]) == 1
+
+    @patch("requests.get")
+    def test_check_codeowners_missing(self, mock_get):
+        """Should return False when none of the standard paths exist."""
+        mock_get.return_value = Mock(status_code=404)
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_codeowners("owner", "repo")
+
+        assert result["has_codeowners"] is False
+        assert result["codeowners_path"] is None
+
+    def test_build_codeowners_content(self):
+        """Should format default owner and optional path rules."""
+        content = GitHubRulesetAuditor.build_codeowners_content(
+            "@octocat",
+            [("/src/", "@org/devs"), ("/docs/", "@octocat")],
+        )
+        assert "* @octocat\n" in content
+        assert "/src/ @org/devs\n" in content
+        assert "/docs/ @octocat\n" in content
+
+    def test_build_codeowners_content_requires_owner(self):
+        """Should raise ValueError when default owners are empty."""
+        with pytest.raises(ValueError):
+            GitHubRulesetAuditor.build_codeowners_content("   ")
+
+    @patch("requests.put")
+    def test_create_or_update_codeowners_direct(self, mock_put):
+        """Should commit CODEOWNERS directly to default branch."""
+        put_resp = Mock(status_code=201)
+        put_resp.json.return_value = {"content": {"path": ".github/CODEOWNERS"}}
+        mock_put.return_value = put_resp
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.create_or_update_codeowners(
+            "owner", "repo", "* @owner\n", default_branch="main"
+        )
+
+        assert result["success"] is True
+        assert result["mode"] == "direct"
+        _, kwargs = mock_put.call_args
+        assert kwargs["json"]["branch"] == "main"
+
+    @patch("requests.post")
+    @patch("requests.put")
+    @patch("requests.get")
+    def test_create_or_update_codeowners_pr(self, mock_get, mock_put, mock_post):
+        """Should create a branch, commit CODEOWNERS, and open a PR."""
+        ref_resp = Mock(status_code=200)
+        ref_resp.json.return_value = {"object": {"sha": "base_sha_123"}}
+        mock_get.return_value = ref_resp
+
+        create_branch_resp = Mock(status_code=201)
+        pr_resp = Mock(status_code=201)
+        pr_resp.json.return_value = {"html_url": "https://github.com/owner/repo/pull/1"}
+        mock_post.side_effect = [create_branch_resp, pr_resp]
+
+        put_resp = Mock(status_code=201)
+        put_resp.json.return_value = {"content": {"path": ".github/CODEOWNERS"}}
+        mock_put.return_value = put_resp
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.create_or_update_codeowners(
+            "owner", "repo", "* @owner\n", default_branch="main", create_pr=True
+        )
+
+        assert result["success"] is True
+        assert result["mode"] == "pr"
+        assert result["pr_url"] == "https://github.com/owner/repo/pull/1"
 
 
 class TestCSVParsing:
