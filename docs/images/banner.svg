@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1344 448" width="1344" height="448" role="img" aria-label="github-ruleset-auditor banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="50%" stop-color="#131921"/>
+      <stop offset="100%" stop-color="#161b22"/>
+    </linearGradient>
+    <linearGradient id="shieldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#58a6ff"/>
+      <stop offset="100%" stop-color="#388bfd"/>
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#58a6ff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#58a6ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowGreen" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#3fb950" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#3fb950" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect id="background" width="1344" height="448" fill="url(#bg)"/>
+  <circle cx="96" cy="224" r="220" fill="url(#glowBlue)"/>
+  <circle cx="1260" cy="224" r="200" fill="url(#glowGreen)"/>
+
+  <!-- Left shield & git branch graph -->
+  <g id="left-shield" transform="translate(-18, 42)">
+    <path d="M98 18 L206 58 L206 168 C206 250 156 308 98 344 C40 308 -10 250 -10 168 L-10 58 Z"
+          fill="#0d1117" fill-opacity="0.55" stroke="url(#shieldStroke)" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M98 38 L188 71 L188 164 C188 234 146 286 98 318 C50 286 8 234 8 164 L8 71 Z"
+          fill="none" stroke="#58a6ff" stroke-opacity="0.45" stroke-width="2" stroke-linejoin="round"/>
+
+    <!-- Branch lines inside shield -->
+    <g id="shield-branch-graph" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <line x1="88" y1="96" x2="88" y2="254" stroke="#3fb950" stroke-width="4"/>
+      <path d="M88 228 C88 192 132 192 132 152 L132 132" stroke="#3fb950" stroke-width="4"/>
+      <circle cx="88" cy="96" r="10" fill="#0d1117" stroke="#3fb950" stroke-width="4"/>
+      <circle cx="88" cy="182" r="10" fill="#0d1117" stroke="#58a6ff" stroke-width="4"/>
+      <circle cx="88" cy="254" r="10" fill="#0d1117" stroke="#58a6ff" stroke-width="4"/>
+      <circle cx="132" cy="132" r="10" fill="#0d1117" stroke="#3fb950" stroke-width="4"/>
+    </g>
+  </g>
+
+  <!-- Right branch & lock graph -->
+  <g id="right-branch-graph" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <line x1="1126" y1="224" x2="1344" y2="224" stroke="#58a6ff" stroke-width="3"/>
+    <path d="M1146 224 C1188 224 1196 172 1236 172 L1344 172" stroke="#58a6ff" stroke-width="3"/>
+    <path d="M1146 224 C1188 224 1196 280 1236 280 L1344 280" stroke="#3fb950" stroke-width="3"/>
+    <path d="M1268 172 L1268 124 L1344 124" stroke="#58a6ff" stroke-opacity="0.7" stroke-width="2.5"/>
+    <path d="M1268 280 L1268 334 L1344 334" stroke="#58a6ff" stroke-opacity="0.7" stroke-width="2.5"/>
+
+    <!-- Nodes -->
+    <circle cx="1116" cy="224" r="10" fill="#0d1117" stroke="#58a6ff" stroke-width="3"/>
+    <circle cx="1268" cy="172" r="10" fill="#0d1117" stroke="#58a6ff" stroke-width="3"/>
+    <circle cx="1212" cy="280" r="10" fill="#0d1117" stroke="#3fb950" stroke-width="3"/>
+    <circle cx="1268" cy="280" r="10" fill="#0d1117" stroke="#3fb950" stroke-width="3"/>
+    <circle cx="1268" cy="334" r="10" fill="#0d1117" stroke="#58a6ff" stroke-width="3"/>
+
+    <!-- Lock icon -->
+    <g id="lock-icon" transform="translate(1248, 198)">
+      <path d="M10 18 L10 11 A10 10 0 0 1 30 11 L30 18" stroke="#58a6ff" stroke-width="3"/>
+      <rect x="4" y="18" width="32" height="28" rx="4" fill="#0d1117" stroke="#58a6ff" stroke-width="3"/>
+      <path d="M13 32 L18 37 L28 27" stroke="#3fb950" stroke-width="3"/>
+    </g>
+  </g>
+
+  <!-- Title & subtitle -->
+  <g id="title-group" text-anchor="middle">
+    <text x="672" y="218"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+          font-size="56" font-weight="700" fill="#f0f6fc" letter-spacing="-0.5">
+      github-ruleset-auditor
+    </text>
+    <text x="672" y="268"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
+          font-size="24" font-weight="400" fill="#8b949e">
+      Audit &amp; enforce GitHub rulesets, branch hygiene &amp; security settings
+    </text>
+  </g>
+</svg>
