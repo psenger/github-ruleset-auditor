@@ -1,131 +1,225 @@
 # Contributing to GitHub Ruleset Auditor
 
-[← Back to README](README.md)
+This guide is the operational contract for both **human developers** and
+**AI coding agents** working in `github-ruleset-auditor`.
 
-Thank you for your interest in contributing!
+## Before you start
 
-## Code of Conduct
+- Project overview and CLI usage: [README.md](./README.md)
+- Ruleset customization guide: [docs/CUSTOMIZATION.md](./docs/CUSTOMIZATION.md)
+- Code of conduct: [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)
+- Security policy: [SECURITY.md](./SECURITY.md)
+- Release procedure: [RELEASING.md](./RELEASING.md)
+- Version history: [CHANGELOG.md](./CHANGELOG.md)
+- Default reviewers: [.github/CODEOWNERS](./.github/CODEOWNERS) (`* @psenger`)
 
-Be respectful and constructive. We're all here to make this tool better.
+> Note: This repository does not currently have an `AGENTS.md` or `CLAUDE.md`.
+> AI coding agents should follow this `CONTRIBUTING.md`.
 
-## How to Contribute
+## Raising issues and logging bugs
 
-### Reporting Bugs
+Use the templates in `.github/ISSUE_TEMPLATE/`:
 
-1. Check [existing issues](https://github.com/psenger/github-ruleset-auditor/issues) to avoid duplicates
-2. [Open a bug report](https://github.com/psenger/github-ruleset-auditor/issues/new?template=bug_report.md)
+- **Bug report:** [.github/ISSUE_TEMPLATE/bug_report.md](./.github/ISSUE_TEMPLATE/bug_report.md)
+  — include reproduction steps, expected vs actual behavior, Python version,
+  `github-ruleset-auditor --version`, and redacted output (never include tokens).
+- **Feature request:** [.github/ISSUE_TEMPLATE/feature_request.md](./.github/ISSUE_TEMPLATE/feature_request.md)
+  — include the problem statement, proposed CLI/API behavior, and acceptance
+  criteria.
+- **Security issues:** Do not open a public issue. Follow
+  [SECURITY.md](./SECURITY.md).
 
-### Suggesting Features
+## Feature and bug workflow
 
-1. Check existing issues for similar suggestions
-2. [Open a feature request](https://github.com/psenger/github-ruleset-auditor/issues/new?template=feature_request.md)
+```mermaid
+flowchart LR
+  A["Issue / Bug Report"] --> B["Triage & @psenger feedback"]
+  B --> C["Cut branch from main"]
+  C --> D["Implement + mocked unit tests"]
+  D --> E["Local pytest + 90% coverage gate"]
+  E --> F["Open PR (Closes #N)"]
+  F --> G["CI checks (Python 3.10–3.12) + Review"]
+  G --> H["Merge to main"]
+  H --> I["Delete branch & pull main"]
+```
 
-### Submitting Pull Requests
+- **New feature:** Open an issue → confirm scope with `CODEOWNERS` (`@psenger`)
+  → cut a `feature/<topic>` branch from `main` → implement with unit tests →
+  open a PR referencing `Closes #<n>` → pass CI and review → merge.
+- **Bug fix:** Log the bug → write a failing unit test that reproduces it →
+  cut a `fix/<topic>` branch from `main` → fix and verify → open a PR
+  referencing `Fixes #<n>` → pass CI and review → merge.
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/my-feature`)
-3. Make your changes
-4. Test your changes
-5. Commit with clear messages (`git commit -m "Add feature X"`)
-6. Push to your fork (`git push origin feature/my-feature`)
-7. Open a Pull Request
+## Branching strategy, cutting branches, and commit conventions
 
-## Development Setup
+- **Branching model:** **GitHub Flow** with a single long-lived branch: `main`.
+- **Active GitHub protection:** Ruleset `default-branch-protection` (ID
+  `11190063`, enforcement `active`) targets `~DEFAULT_BRANCH` and enforces
+  `deletion`, `non_fast_forward`, and `pull_request` (1 approving review,
+  dismiss stale reviews on push). `bypass_actors` currently grants `always`
+  bypass to `RepositoryRole` `5` (Maintain).
+- **Merge strategy (live GitHub settings):** Merge commit, squash merge, and
+  rebase merge are all enabled on this repository.
+- **Delete on merge (live GitHub setting):** Currently **`false`** on this
+  repository — delete merged feature branches manually after merging (or enable
+  `delete_branch_on_merge` in Settings).
+
+### How to cut a branch
 
 ```bash
-# Clone your fork
-git clone https://github.com/YOUR_USERNAME/github-ruleset-auditor.git
+git checkout main
+git fetch --prune
+git pull --ff-only
+git checkout -b feature/short-description
+```
+
+Branch prefixes used in this repository:
+
+- `feature/<topic>` — new features or enhancements
+- `fix/<topic>` — bug fixes
+- `chore/<topic>` — maintenance, docs, CI, or dependency updates
+- `hotfix/<version>` — urgent fixes branched from a release tag (see
+  [RELEASING.md](./RELEASING.md))
+
+### Commit message conventions
+
+- Use present tense, imperative mood (e.g., `Add stale branch check`).
+- Keep the first line under 72 characters.
+- Reference issues when applicable (e.g., `Closes #5` or `Fix #12`).
+
+## Getting started with development
+
+### Prerequisites
+
+- **Python:** `>=3.8` per [pyproject.toml](./pyproject.toml) (CI tests
+  **3.10**, **3.11**, and **3.12**).
+- **pip** (or `uv`) and **git**.
+- Optional: GitHub CLI (`gh`) for read-only inspection and PR creation.
+
+### Setup and local verification
+
+```bash
+git clone https://github.com/psenger/github-ruleset-auditor.git
 cd github-ruleset-auditor
 
-# Install in editable mode with dev dependencies
+python -m pip install --upgrade pip
 pip install -e ".[dev]"
 
-# Set up your token for integration tests (optional)
-export GITHUB_TOKEN=$(gh auth token)
+pytest tests/ -v --cov=github_ruleset_auditor --cov-report=term-missing
 ```
 
-## Code Style
+### Opening a pull request
 
-- Follow [PEP 8](https://pep8.org/) conventions
-- Use descriptive variable and function names
-- Add docstrings to functions
-- Keep functions focused and small
+There is no `.github/PULL_REQUEST_TEMPLATE.md` yet. Include in your PR body:
 
-## Testing
+- Issue link (`Closes #<n>` or `Fixes #<n>`)
+- Concise summary of changes
+- Test and coverage output from the command above
+- Any behavioral notes, risks, or follow-ups
 
-This project uses [pytest](https://pytest.org/) for testing.
+## Agentic SDLC
 
-### Running Tests
+This repository does not currently contain an `AGENTS.md`, `CLAUDE.md`, or
+`.agent-os/` directory. AI coding agents contributing here must follow this
+`CONTRIBUTING.md`:
+
+- **Autonomous actions (safe without extra approval):**
+  - Read repository files, inspect git history, and run offline unit tests.
+  - Edit code, tests, and docs strictly within the scope of the assigned issue
+    on a feature branch.
+- **Human / CODEOWNERS-gated actions (ask first):**
+  - Creating/mutating GitHub issues, PRs, releases, tags, or repository settings.
+  - Running `github-ruleset-auditor --apply` or `--enable-delete-branch-on-merge`
+    against real repositories.
+  - Weakening CI gates, removing bypass actors, or changing `CODEOWNERS`.
+- **Lifecycle:** Inspect repo & issue → branch from `main` → implement →
+  verify with offline `pytest --cov` → present summary → open PR after user
+  confirmation.
+
+## Specs and artifacts
+
+- **No separate `specs/`, `rfcs/`, or `adr/` directory exists yet.** Requirements
+  and design discussion live in GitHub issues (e.g., `#1`, `#5`, `#15`, `#16`).
+- **Lifecycle:** Issue (`open` → triaged) → PR (draft / review) → merged to
+  `main` → issue closed.
+- **Committed vs gitignored** (see [.gitignore](./.gitignore)):
+  - *Committed:* source code, tests, docs, `.github/` config, `uv.lock`, and
+    images under `docs/images/`.
+  - *Gitignored (never commit):* `.env*`, `ruleset_manifest_*.json`,
+    `ruleset_manifest_*.csv`, `.coverage`, `.pytest_cache/`, `build/`, `dist/`,
+    `*.egg-info/`, `.venv/`.
+
+## Documentation layout and naming conventions
+
+```text
+.
+├── README.md                  # Landing page, install, quick start, CLI reference
+├── CONTRIBUTING.md            # Human + AI contributor contract (this file)
+├── CODE_OF_CONDUCT.md         # Community participation standards
+├── SECURITY.md                # Vulnerability reporting and security practices
+├── CHANGELOG.md               # Keep a Changelog version history
+├── RELEASING.md               # Release, tagging, PyPI, and rollback runbook
+├── LICENSE                    # MIT license
+├── .github/
+│   ├── CODEOWNERS             # Default PR owner (@psenger)
+│   ├── dependabot.yml         # Weekly uv + github-actions updates
+│   ├── ISSUE_TEMPLATE/        # Bug report and feature request templates
+│   └── workflows/ci.yml       # CI matrix (Python 3.10–3.12) + coverage gate
+└── docs/
+    ├── CUSTOMIZATION.md       # Deep ruleset customization guide
+    └── images/                # README banner and social preview assets
+```
+
+- Root governance docs use `UPPERCASE.md`; topic guides under `docs/` use
+  `UPPERCASE.md` or `kebab-case.md`.
+- Keep each doc as a single source of truth — link out instead of duplicating
+  [README.md](./README.md), [CHANGELOG.md](./CHANGELOG.md), or
+  [RELEASING.md](./RELEASING.md).
+
+## Testing, quality gates, and Definition of Done (DoD)
+
+- **Testing style:** Offline **unit tests** using `pytest` and
+  `unittest.mock.patch` (plus `tmp_path` for file I/O). Automated tests must
+  never require a real `GITHUB_TOKEN` or make live network requests.
+- **Local & CI command:**
 
 ```bash
-# Run all tests
-pytest tests/ -v
-
-# Run with coverage report
-pytest tests/ --cov=github_ruleset_auditor --cov-report=term-missing
-
-# Run a specific test class
-pytest tests/test_auditor.py::TestRulesetDetection -v
-
-# Run a specific test
-pytest tests/test_auditor.py::TestVersion::test_version_exists -v
+pytest tests/ -v --cov=github_ruleset_auditor --cov-report=term-missing
 ```
 
-### Test Structure
+- **Quality gates:**
+  - CI runs on every push to `main` and every pull request via
+    [.github/workflows/ci.yml](./.github/workflows/ci.yml) on Python `3.10`,
+    `3.11`, and `3.12`.
+  - **Coverage gate:** `fail_under = 90` in [pyproject.toml](./pyproject.toml)
+    is enforced automatically by `pytest-cov` in CI.
+  - No separate linter, formatter, or typechecker is configured in CI yet.
 
-```
-tests/
-├── __init__.py
-└── test_auditor.py      # Main test file
-    ├── TestVersion               # Version string tests
-    ├── TestGitHubRulesetAuditor  # Class initialization
-    ├── TestRulesetDetection      # API and detection logic
-    ├── TestRulesetCreation       # Ruleset creation
-    ├── TestCSVParsing            # CSV manifest parsing
-    ├── TestRepoFiltering         # Archive/fork filtering
-    └── TestIntegration           # Real API tests (need GITHUB_TOKEN)
-```
+### Definition of Done (DoD)
 
-### Writing Tests
+- [ ] All tests pass offline via
+      `pytest tests/ -v --cov=github_ruleset_auditor --cov-report=term-missing`.
+- [ ] Total coverage meets or exceeds the **90%** gate (`fail_under = 90`).
+- [ ] Documentation (`README.md`, `CONTRIBUTING.md`, or `docs/`) is updated for
+      any new flags, behavior, or outputs.
+- [ ] Changes are surgical and scoped strictly to the linked issue (one feature
+      or fix per PR).
+- [ ] No secrets, tokens, or generated `ruleset_manifest_*` files are staged.
+- [ ] CI passes on all matrix versions before merge.
 
-- Use `unittest.mock.patch` to mock API calls
-- Don't make real API calls in unit tests (use mocks)
-- Integration tests that need real API access should use `@pytest.mark.skipif`
-- Aim for descriptive test names: `test_should_skip_archived_repos`
+## Deployment, artifact storage, and distribution
 
-### Before Submitting a PR
-
-1. **Run the test suite** - All tests must pass
-2. **Check coverage** - Don't significantly decrease coverage
-3. **Manual testing** (optional) - Test with real repos if your change affects API calls
-
-```bash
-# Manual testing with real token
-export GITHUB_TOKEN=$(gh auth token)
-github-ruleset-auditor -u YOUR_USERNAME -r REPO_NAME --apply --dry-run
-```
-
-## Commit Messages
-
-- Use present tense ("Add feature" not "Added feature")
-- Use imperative mood ("Fix bug" not "Fixes bug")
-- Keep the first line under 72 characters
-- Reference issues when relevant (`Fix #123`)
-
-## Pull Request Guidelines
-
-- One feature/fix per PR
-- Update documentation if needed (see `docs/` folder)
-- Be responsive to feedback
-
-## Releasing
-
-For maintainers: See [RELEASING.md](RELEASING.md) for the release process.
-
-## Questions?
-
-Open an issue with the "question" label or start a discussion.
-
----
-
-Thank you for contributing!
+- **Versioning:** Semantic Versioning (`MAJOR.MINOR.PATCH`), read from
+  [pyproject.toml](./pyproject.toml) as the single source of truth.
+- **Release process:** Manual release workflow documented in
+  [RELEASING.md](./RELEASING.md) — update version & `CHANGELOG.md`, commit,
+  create annotated git tag `vX.Y.Z`, push tags, and publish a GitHub Release.
+- **Artifact storage & consumption:**
+  - Source and tagged releases are hosted on **GitHub Releases** and installed
+    via `pip install git+https://github.com/psenger/github-ruleset-auditor.git@vX.Y.Z`
+    or a local clone.
+  - There is no automated PyPI publish workflow in `.github/workflows/`; PyPI
+    uploads are optional and manual (see [RELEASING.md](./RELEASING.md)).
+- **Dependency updates:** Automated weekly via
+  [.github/dependabot.yml](./.github/dependabot.yml) for `uv` and
+  `github-actions`, assigned to `@psenger`.
