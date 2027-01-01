@@ -138,14 +138,39 @@ General:
 ### Common recipes
 
 ```bash
-# Audit all personal repos (public + private)
-github-ruleset-auditor -u octocat --visibility all
+# Audit all personal repos (public + private) and save manifests to ./reports
+github-ruleset-auditor -u octocat --visibility all --output-dir ./reports
+
+# Audit all repositories in a GitHub organization
+github-ruleset-auditor -o my-org --visibility all
 
 # Dry-run on a single repo with tag protection and branch auto-delete
 github-ruleset-auditor -u octocat -r my-repo --apply --protect-tags --enable-delete-branch-on-merge --dry-run
 
+# Enforce stricter branch ruleset (signed commits, linear history, CI checks, thread resolution)
+github-ruleset-auditor -u octocat -r my-repo --apply \
+  --bypass-mode pull_request \
+  --require-signatures \
+  --require-linear-history \
+  --required-status-check "test (3.12)" \
+  --require-last-push-approval \
+  --require-thread-resolution
+
+# Require CODEOWNERS review (only enabled when a valid CODEOWNERS file exists)
+github-ruleset-auditor -u octocat -r my-repo --setup-codeowners --require-codeowners --apply
+
+# Protect custom release tags (e.g., release-* instead of default v*)
+github-ruleset-auditor -u octocat -r my-repo --protect-tags --tag-pattern "release-*" --apply
+
 # Flag stale branches older than 30 days, ignoring develop and release/*
 github-ruleset-auditor -u octocat --stale-branch-days 30 --ignore-branch develop --ignore-branch "release/*"
+
+# Enable automatic deletion of merged PR branches across all repos (preview first)
+github-ruleset-auditor -u octocat --visibility all --enable-delete-branch-on-merge --dry-run
+
+# Review CSV manifest, then apply only rows marked YES
+github-ruleset-auditor --from-csv ruleset_manifest_20270101_120000.csv --dry-run
+github-ruleset-auditor --from-csv ruleset_manifest_20270101_120000.csv
 ```
 
 ## Limitations
@@ -162,6 +187,8 @@ github-ruleset-auditor -u octocat --stale-branch-days 30 --ignore-branch develop
 
 - [docs/CUSTOMIZATION.md](./docs/CUSTOMIZATION.md) — customizing ruleset payloads
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — workflow, branching, tests, and 90% coverage gate
+- [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) — community participation standards
+- [SECURITY.md](./SECURITY.md) — private vulnerability reporting and token practices
 - [RELEASING.md](./RELEASING.md) — versioning, tagging, and GitHub Releases
 - [CHANGELOG.md](./CHANGELOG.md) — release history
 

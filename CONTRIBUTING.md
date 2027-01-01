@@ -7,14 +7,14 @@ This guide is the operational contract for both **human developers** and
 
 - Project overview and CLI usage: [README.md](./README.md)
 - Ruleset customization guide: [docs/CUSTOMIZATION.md](./docs/CUSTOMIZATION.md)
+- Code of conduct: [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)
+- Security policy: [SECURITY.md](./SECURITY.md)
 - Release procedure: [RELEASING.md](./RELEASING.md)
 - Version history: [CHANGELOG.md](./CHANGELOG.md)
 - Default reviewers: [.github/CODEOWNERS](./.github/CODEOWNERS) (`* @psenger`)
 
-> Note: This repository does not currently have a `CODE_OF_CONDUCT.md`,
-> `SECURITY.md`, or `AGENTS.md`. Until a `SECURITY.md` is added, do not post
-> security vulnerabilities or leaked tokens in public issues — contact the
-> repository owner (`@psenger`) privately.
+> Note: This repository does not currently have an `AGENTS.md` or `CLAUDE.md`.
+> AI coding agents should follow this `CONTRIBUTING.md`.
 
 ## Raising issues and logging bugs
 
@@ -26,8 +26,8 @@ Use the templates in `.github/ISSUE_TEMPLATE/`:
 - **Feature request:** [.github/ISSUE_TEMPLATE/feature_request.md](./.github/ISSUE_TEMPLATE/feature_request.md)
   — include the problem statement, proposed CLI/API behavior, and acceptance
   criteria.
-- **Security issues:** Do not open a public issue. Report privately until a
-  dedicated `SECURITY.md` is published.
+- **Security issues:** Do not open a public issue. Follow
+  [SECURITY.md](./SECURITY.md).
 
 ## Feature and bug workflow
 
@@ -155,6 +155,8 @@ This repository does not currently contain an `AGENTS.md`, `CLAUDE.md`, or
 .
 ├── README.md                  # Landing page, install, quick start, CLI reference
 ├── CONTRIBUTING.md            # Human + AI contributor contract (this file)
+├── CODE_OF_CONDUCT.md         # Community participation standards
+├── SECURITY.md                # Vulnerability reporting and security practices
 ├── CHANGELOG.md               # Keep a Changelog version history
 ├── RELEASING.md               # Release, tagging, PyPI, and rollback runbook
 ├── LICENSE                    # MIT license
