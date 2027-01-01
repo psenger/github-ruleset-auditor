@@ -41,6 +41,7 @@ import sys
 import json
 import csv
 import base64
+import fnmatch
 import argparse
 from datetime import datetime, timezone
 from typing import Optional
@@ -189,6 +190,124 @@ class GitHubRulesetAuditor:
             return {"has_legacy_protection": False}
         else:
             return {"has_legacy_protection": None, "error": f"{response.status_code}: {response.text}"}
+
+    def check_delete_branch_on_merge(self, owner: str, repo: str, repo_data: Optional[dict] = None) -> dict:
+        """Check whether delete_branch_on_merge is enabled on a repository.
+
+        Uses repo_data when the field is already present; otherwise fetches
+        GET /repos/{owner}/{repo}.
+        """
+        if repo_data is not None and "delete_branch_on_merge" in repo_data:
+            return {"delete_branch_on_merge": bool(repo_data["delete_branch_on_merge"]), "error": None}
+
+        url = f"{self.base_url}/repos/{owner}/{repo}"
+        response = requests.get(url, headers=self.headers)
+        if response.status_code == 200:
+            data = response.json()
+            value = data.get("delete_branch_on_merge")
+            return {"delete_branch_on_merge": bool(value) if value is not None else None, "error": None}
+        return {"delete_branch_on_merge": None, "error": f"{response.status_code}: {response.text}"}
+
+    def enable_delete_branch_on_merge(self, owner: str, repo: str) -> dict:
+        """Enable automatic deletion of head branches on PR merge."""
+        url = f"{self.base_url}/repos/{owner}/{repo}"
+        response = requests.patch(
+            url,
+            headers=self.headers,
+            json={"delete_branch_on_merge": True},
+        )
+        if response.status_code == 200:
+            return {"success": True, "delete_branch_on_merge": bool(response.json().get("delete_branch_on_merge", True))}
+        return {"success": False, "error": f"{response.status_code}: {response.text}"}
+
+    def get_repo_branches(self, owner: str, repo: str):
+        """Fetch all branches for a repository (paginated)."""
+        branches = []
+        page = 1
+        url = f"{self.base_url}/repos/{owner}/{repo}/branches"
+
+        while True:
+            response = requests.get(url, headers=self.headers, params={"per_page": 100, "page": page})
+            if response.status_code != 200:
+                return {"error": f"{response.status_code}: {response.text}"}
+
+            page_branches = response.json()
+            if not page_branches:
+                break
+
+            branches.extend(page_branches)
+            if len(page_branches) < 100:
+                break
+            page += 1
+
+        return branches
+
+    def get_commit_date(self, owner: str, repo: str, sha: str) -> Optional[str]:
+        """Fetch the ISO-8601 committer (or author) date for a commit SHA."""
+        url = f"{self.base_url}/repos/{owner}/{repo}/commits/{sha}"
+        response = requests.get(url, headers=self.headers)
+        if response.status_code != 200:
+            return None
+
+        commit_info = response.json().get("commit", {})
+        return (
+            commit_info.get("committer", {}).get("date")
+            or commit_info.get("author", {}).get("date")
+        )
+
+    def check_stale_branches(
+        self,
+        owner: str,
+        repo: str,
+        default_branch: str,
+        stale_days: int = 90,
+        ignore_patterns: Optional[list] = None,
+        now: Optional[datetime] = None,
+    ) -> dict:
+        """Detect non-default branches whose latest commit is older than stale_days.
+
+        Report-only: never deletes branches.
+        """
+        branches = self.get_repo_branches(owner, repo)
+        if isinstance(branches, dict) and "error" in branches:
+            return {"stale_branches": [], "stale_branch_count": None, "error": branches["error"]}
+
+        patterns = ignore_patterns or []
+        reference_time = now or datetime.now(timezone.utc)
+        stale_branches = []
+
+        for branch in branches:
+            branch_name = branch.get("name", "")
+            if not branch_name or branch_name == default_branch:
+                continue
+            if any(fnmatch.fnmatch(branch_name, pat) for pat in patterns):
+                continue
+
+            sha = branch.get("commit", {}).get("sha")
+            if not sha:
+                continue
+
+            commit_date_str = self.get_commit_date(owner, repo, sha)
+            if not commit_date_str:
+                continue
+
+            commit_dt = datetime.fromisoformat(commit_date_str.replace("Z", "+00:00"))
+            age_days = (reference_time - commit_dt).days
+            if age_days >= stale_days:
+                stale_branches.append({
+                    "name": branch_name,
+                    "sha": sha,
+                    "last_commit_date": commit_date_str,
+                    "days_since_last_commit": age_days,
+                    "protected": bool(branch.get("protected", False)),
+                })
+
+        stale_branches.sort(key=lambda b: b["days_since_last_commit"], reverse=True)
+        return {
+            "stale_branches": stale_branches,
+            "stale_branch_count": len(stale_branches),
+            "error": None,
+        }
 
     def check_codeowners(self, owner: str, repo: str) -> dict:
         """Detect and validate a repository's CODEOWNERS file."""
@@ -511,7 +630,10 @@ class GitHubRulesetAuditor:
     def process_repos(self, username: Optional[str] = None, org: Optional[str] = None,
                       apply_ruleset: bool = False, dry_run: bool = False,
                       visibility: str = "public", setup_codeowners: bool = False,
-                      require_codeowners: bool = False, bypass_mode: str = "always") -> list:
+                      require_codeowners: bool = False, bypass_mode: str = "always",
+                      enable_delete_branch_on_merge: bool = False,
+                      stale_branch_days: int = 90,
+                      ignore_branches: Optional[list] = None) -> list:
         """Process all repos, check ruleset status, and optionally apply rulesets."""
         # Get authenticated user first (needed for bypass actor)
         self.get_authenticated_user()
@@ -532,6 +654,14 @@ class GitHubRulesetAuditor:
             ruleset_status = self.check_default_branch_ruleset(owner, repo_name, default_branch)
             legacy_status = self.get_legacy_branch_protection(owner, repo_name, default_branch)
             codeowners_status = self.check_codeowners(owner, repo_name)
+            delete_on_merge_status = self.check_delete_branch_on_merge(owner, repo_name, repo_data=repo)
+            stale_status = self.check_stale_branches(
+                owner,
+                repo_name,
+                default_branch,
+                stale_days=stale_branch_days,
+                ignore_patterns=ignore_branches,
+            )
 
             codeowners_valid = (
                 codeowners_status.get("has_codeowners") is True
@@ -556,6 +686,18 @@ class GitHubRulesetAuditor:
                 else:
                     print(f"    ⚠ Skipping require_code_owner_review (CODEOWNERS missing or has errors)")
 
+            delete_on_merge_val = delete_on_merge_status.get("delete_branch_on_merge")
+            if enable_delete_branch_on_merge and delete_on_merge_val is False:
+                if dry_run:
+                    print("    [DRY RUN] Would enable delete_branch_on_merge")
+                else:
+                    patch_result = self.enable_delete_branch_on_merge(owner, repo_name)
+                    if patch_result.get("success"):
+                        delete_on_merge_val = True
+                        print("    ✓ Enabled delete_branch_on_merge")
+                    else:
+                        print(f"    ✗ Failed to enable delete_branch_on_merge: {patch_result.get('error')}")
+
             manifest_entry = {
                 "repo_name": repo_name,
                 "full_name": full_name,
@@ -572,6 +714,10 @@ class GitHubRulesetAuditor:
                 "has_codeowners": codeowners_status.get("has_codeowners"),
                 "codeowners_path": codeowners_status.get("codeowners_path"),
                 "codeowners_errors": codeowners_status.get("codeowners_errors", []),
+                "delete_branch_on_merge": delete_on_merge_val,
+                "stale_branch_days": stale_branch_days,
+                "stale_branch_count": stale_status.get("stale_branch_count"),
+                "stale_branches": stale_status.get("stale_branches", []),
                 "bypass_actors_count": len(ruleset_status.get("bypass_actors", [])),
                 "error": ruleset_status.get("error"),
                 "action_taken": None,
@@ -632,6 +778,24 @@ class GitHubRulesetAuditor:
             elif codeowners_status.get("has_codeowners") is False:
                 print(f"    ✗ CODEOWNERS: missing")
 
+            if delete_on_merge_val is True:
+                print("    ✓ delete_branch_on_merge: enabled")
+            elif delete_on_merge_val is False:
+                print("    ✗ delete_branch_on_merge: disabled")
+            elif delete_on_merge_status.get("error"):
+                print(f"    ⚠ delete_branch_on_merge: error ({delete_on_merge_status.get('error')})")
+
+            stale_count = stale_status.get("stale_branch_count")
+            stale_branches = stale_status.get("stale_branches", [])
+            if stale_status.get("error"):
+                print(f"    ⚠ Stale branches: error ({stale_status.get('error')})")
+            elif stale_count:
+                preview = ", ".join(f"{b['name']} ({b['days_since_last_commit']}d)" for b in stale_branches[:5])
+                suffix = ", ..." if stale_count > 5 else ""
+                print(f"    ⚠ Stale branches (>{stale_branch_days}d): {stale_count} ({preview}{suffix})")
+            else:
+                print(f"    ✓ Stale branches (>{stale_branch_days}d): 0")
+
             self.manifest.append(manifest_entry)
 
         return self.manifest
@@ -646,6 +810,9 @@ class GitHubRulesetAuditor:
         has_ruleset = sum(1 for r in self.manifest if r["has_ruleset"])
         no_ruleset = sum(1 for r in self.manifest if r["has_ruleset"] is False)
         errors = sum(1 for r in self.manifest if r["has_ruleset"] is None)
+        delete_on_merge_enabled = sum(1 for r in self.manifest if r.get("delete_branch_on_merge") is True)
+        delete_on_merge_disabled = sum(1 for r in self.manifest if r.get("delete_branch_on_merge") is False)
+        total_stale_branches = sum(r.get("stale_branch_count") or 0 for r in self.manifest)
 
         # Save JSON
         with open(json_path, "w") as f:
@@ -656,6 +823,9 @@ class GitHubRulesetAuditor:
                 "total_repos": len(self.manifest),
                 "with_ruleset": has_ruleset,
                 "without_ruleset": no_ruleset,
+                "delete_branch_on_merge_enabled": delete_on_merge_enabled,
+                "delete_branch_on_merge_disabled": delete_on_merge_disabled,
+                "total_stale_branches": total_stale_branches,
                 "errors": errors,
                 "repositories": self.manifest,
             }, f, indent=2)
@@ -668,6 +838,7 @@ class GitHubRulesetAuditor:
                 "has_ruleset", "ruleset_name", "enforcement", "is_active",
                 "missing_rules", "has_legacy_protection", "has_codeowners",
                 "codeowners_path", "codeowners_errors_count",
+                "delete_branch_on_merge", "stale_branch_count", "stale_branches",
                 "action_taken", "error", "apply_protection"
             ])
             for entry in self.manifest:
@@ -687,6 +858,9 @@ class GitHubRulesetAuditor:
                     entry.get("has_codeowners"),
                     entry.get("codeowners_path"),
                     len(entry.get("codeowners_errors", [])),
+                    entry.get("delete_branch_on_merge"),
+                    entry.get("stale_branch_count"),
+                    ";".join(b["name"] for b in entry.get("stale_branches", [])),
                     entry["action_taken"],
                     entry["error"],
                     apply_default,
@@ -764,15 +938,21 @@ class GitHubRulesetAuditor:
         no_ruleset = sum(1 for r in self.manifest if r["has_ruleset"] is False)
         errors = sum(1 for r in self.manifest if r["has_ruleset"] is None)
         created = sum(1 for r in self.manifest if r["action_taken"] == "ruleset_created")
+        dom_enabled = sum(1 for r in self.manifest if r.get("delete_branch_on_merge") is True)
+        dom_disabled = sum(1 for r in self.manifest if r.get("delete_branch_on_merge") is False)
+        total_stale = sum(r.get("stale_branch_count") or 0 for r in self.manifest)
 
         print("\n" + "=" * 70)
         print("SUMMARY")
         print("=" * 70)
         print(f"Authenticated as: {self.authenticated_user['login']} (ID: {self.authenticated_user_id})")
         print(f"\nTotal repositories scanned: {len(self.manifest)}")
-        print(f"  ✓ With ruleset:    {has_ruleset}")
-        print(f"  ✗ Without ruleset: {no_ruleset}")
-        print(f"  ⚠ Errors:          {errors}")
+        print(f"  ✓ With ruleset:                  {has_ruleset}")
+        print(f"  ✗ Without ruleset:               {no_ruleset}")
+        print(f"  ✓ delete_branch_on_merge on:     {dom_enabled}")
+        print(f"  ✗ delete_branch_on_merge off:    {dom_disabled}")
+        print(f"  ⚠ Total stale branches found:    {total_stale}")
+        print(f"  ⚠ Errors:                        {errors}")
 
         if created > 0:
             print(f"\n  Rulesets created this run: {created}")
@@ -825,8 +1005,18 @@ def main():
     parser.add_argument("--bypass-mode", choices=["always", "pull_request"],
                         default="always",
                         help="Bypass mode for ruleset bypass actor (default: always)")
+    parser.add_argument("--enable-delete-branch-on-merge", action="store_true",
+                        help="Enable delete_branch_on_merge on repos where it is disabled")
+    parser.add_argument("--stale-branch-days", type=int, default=90,
+                        help="Flag non-default branches with no commits in N days (default: 90)")
+    parser.add_argument("--ignore-branch", action="append", default=[], metavar="PATTERN",
+                        help="Branch name or glob pattern to exclude from stale-branch checks (repeatable)")
 
     args = parser.parse_args()
+
+    if args.stale_branch_days < 0:
+        print("Error: --stale-branch-days must be a non-negative integer.")
+        sys.exit(1)
 
     # Get token
     token = args.token or os.environ.get("GITHUB_TOKEN")
@@ -875,6 +1065,14 @@ def main():
         status = auditor.check_default_branch_ruleset(owner, args.repo, default_branch)
         legacy = auditor.get_legacy_branch_protection(owner, args.repo, default_branch)
         codeowners = auditor.check_codeowners(owner, args.repo)
+        dom_status = auditor.check_delete_branch_on_merge(owner, args.repo, repo_data=repo)
+        stale_status = auditor.check_stale_branches(
+            owner,
+            args.repo,
+            default_branch,
+            stale_days=args.stale_branch_days,
+            ignore_patterns=args.ignore_branch,
+        )
 
         if status.get("has_ruleset"):
             enforcement = status.get("enforcement")
@@ -903,6 +1101,35 @@ def main():
             print("CODEOWNERS: missing")
         elif codeowners.get("error"):
             print(f"CODEOWNERS: error ({codeowners.get('error')})")
+
+        dom_val = dom_status.get("delete_branch_on_merge")
+        if dom_val is True:
+            print("delete_branch_on_merge: enabled")
+        elif dom_val is False:
+            print("delete_branch_on_merge: disabled")
+        elif dom_status.get("error"):
+            print(f"delete_branch_on_merge: error ({dom_status.get('error')})")
+
+        stale_count = stale_status.get("stale_branch_count")
+        stale_branches = stale_status.get("stale_branches", [])
+        if stale_status.get("error"):
+            print(f"Stale branches: error ({stale_status.get('error')})")
+        elif stale_count:
+            print(f"Stale branches (>{args.stale_branch_days}d): {stale_count}")
+            for b in stale_branches:
+                print(f"  - {b['name']} ({b['days_since_last_commit']} days old, last commit {b['last_commit_date']})")
+        else:
+            print(f"Stale branches (>{args.stale_branch_days}d): 0")
+
+        if args.enable_delete_branch_on_merge and dom_val is False:
+            if args.dry_run:
+                print("[DRY RUN] Would enable delete_branch_on_merge")
+            else:
+                patch_result = auditor.enable_delete_branch_on_merge(owner, args.repo)
+                if patch_result.get("success"):
+                    print("SUCCESS: Enabled delete_branch_on_merge")
+                else:
+                    print(f"FAILED delete_branch_on_merge: {patch_result.get('error')}")
 
         codeowners_valid = (
             codeowners.get("has_codeowners") is True
@@ -962,6 +1189,9 @@ def main():
         setup_codeowners=args.setup_codeowners,
         require_codeowners=args.require_codeowners,
         bypass_mode=args.bypass_mode,
+        enable_delete_branch_on_merge=args.enable_delete_branch_on_merge,
+        stale_branch_days=args.stale_branch_days,
+        ignore_branches=args.ignore_branch,
     )
 
     # Save manifest
