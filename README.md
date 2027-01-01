@@ -165,6 +165,10 @@ Optional:
   -d, --dry-run          Preview without making changes
   -t, --token TOKEN      GitHub token (or use GITHUB_TOKEN env var)
   --output-dir DIR       Where to save manifests (default: .)
+  --enable-delete-branch-on-merge
+                         Enable auto-delete of head branches on PR merge
+  --stale-branch-days N  Flag non-default branches older than N days (default: 90)
+  --ignore-branch PAT    Branch name/glob to skip in stale checks (repeatable)
   --version              Show version
 ```
 

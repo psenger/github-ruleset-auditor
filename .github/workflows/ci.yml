@@ -30,5 +30,5 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Run unit tests
-        run: pytest tests/ -v -k "not TestIntegration"
+      - name: Run unit tests with coverage
+        run: pytest tests/ -v --cov=github_ruleset_auditor --cov-report=term-missing

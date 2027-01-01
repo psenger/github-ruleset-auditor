@@ -5,7 +5,9 @@ Run with: pytest tests/ -v
 """
 
 import json
+import csv
 import pytest
+from datetime import datetime, timezone
 from unittest.mock import Mock, patch, MagicMock
 import sys
 import os
@@ -403,6 +405,174 @@ class TestCodeowners:
         assert result["pr_url"] == "https://github.com/owner/repo/pull/1"
 
 
+class TestBranchLifecycle:
+    """Test delete_branch_on_merge and stale branch detection."""
+
+    @patch("requests.get")
+    def test_check_delete_branch_on_merge_from_repo_data(self, mock_get):
+        """Should reuse delete_branch_on_merge from repo_data without extra API call."""
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_delete_branch_on_merge(
+            "owner", "repo", repo_data={"delete_branch_on_merge": False}
+        )
+        assert result == {"delete_branch_on_merge": False, "error": None}
+        mock_get.assert_not_called()
+
+    @patch("requests.get")
+    def test_check_delete_branch_on_merge_fetches_when_missing(self, mock_get):
+        """Should fetch GET /repos/{owner}/{repo} when field is absent from repo_data."""
+        mock_resp = Mock(status_code=200)
+        mock_resp.json.return_value = {"delete_branch_on_merge": True}
+        mock_get.return_value = mock_resp
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_delete_branch_on_merge("owner", "repo", repo_data={})
+
+        assert result == {"delete_branch_on_merge": True, "error": None}
+        mock_get.assert_called_once()
+
+    @patch("requests.patch")
+    def test_enable_delete_branch_on_merge_success(self, mock_patch):
+        """Should PATCH repo settings to enable delete_branch_on_merge."""
+        mock_resp = Mock(status_code=200)
+        mock_resp.json.return_value = {"delete_branch_on_merge": True}
+        mock_patch.return_value = mock_resp
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.enable_delete_branch_on_merge("owner", "repo")
+
+        assert result == {"success": True, "delete_branch_on_merge": True}
+        _, kwargs = mock_patch.call_args
+        assert kwargs["json"] == {"delete_branch_on_merge": True}
+
+    @patch("requests.patch")
+    def test_enable_delete_branch_on_merge_failure(self, mock_patch):
+        """Should return failure details when PATCH fails."""
+        mock_resp = Mock(status_code=403, text="Forbidden")
+        mock_patch.return_value = mock_resp
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.enable_delete_branch_on_merge("owner", "repo")
+
+        assert result["success"] is False
+        assert "403" in result["error"]
+
+    @patch("requests.get")
+    def test_get_repo_branches_paginates(self, mock_get):
+        """Should paginate until fewer than 100 branches are returned."""
+        page1 = Mock(status_code=200)
+        page1.json.return_value = [{"name": f"b-{i}"} for i in range(100)]
+        page2 = Mock(status_code=200)
+        page2.json.return_value = [{"name": "b-100"}]
+        mock_get.side_effect = [page1, page2]
+
+        auditor = GitHubRulesetAuditor("test_token")
+        branches = auditor.get_repo_branches("owner", "repo")
+
+        assert len(branches) == 101
+        assert mock_get.call_count == 2
+
+    @patch.object(GitHubRulesetAuditor, "get_commit_date")
+    @patch.object(GitHubRulesetAuditor, "get_repo_branches")
+    def test_check_stale_branches_filters_and_sorts(self, mock_branches, mock_commit_date):
+        """Should skip default/ignored branches, filter by age, and sort oldest first."""
+        mock_branches.return_value = [
+            {"name": "main", "commit": {"sha": "s1"}, "protected": True},
+            {"name": "develop", "commit": {"sha": "s2"}, "protected": True},
+            {"name": "release/v1", "commit": {"sha": "s3"}, "protected": True},
+            {"name": "feature/fresh", "commit": {"sha": "s4"}, "protected": False},
+            {"name": "feature/old-95", "commit": {"sha": "s5"}, "protected": False},
+            {"name": "feature/older-150", "commit": {"sha": "s6"}, "protected": False},
+        ]
+        dates = {
+            "s4": "2026-12-20T00:00:00Z",
+            "s5": "2026-09-28T00:00:00Z",
+            "s6": "2026-08-04T00:00:00Z",
+        }
+        mock_commit_date.side_effect = lambda o, r, sha: dates.get(sha)
+
+        now = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_stale_branches(
+            "owner",
+            "repo",
+            default_branch="main",
+            stale_days=90,
+            ignore_patterns=["develop", "release/*"],
+            now=now,
+        )
+
+        assert result["error"] is None
+        assert result["stale_branch_count"] == 2
+        assert [b["name"] for b in result["stale_branches"]] == [
+            "feature/older-150",
+            "feature/old-95",
+        ]
+        assert result["stale_branches"][0]["days_since_last_commit"] == 150
+        assert result["stale_branches"][1]["days_since_last_commit"] == 95
+
+    @patch.object(GitHubRulesetAuditor, "get_repo_branches")
+    def test_check_stale_branches_api_error(self, mock_branches):
+        """Should return error metadata when branch listing fails."""
+        mock_branches.return_value = {"error": "500: Internal Server Error"}
+
+        auditor = GitHubRulesetAuditor("test_token")
+        result = auditor.check_stale_branches("owner", "repo", "main")
+
+        assert result["stale_branch_count"] is None
+        assert result["stale_branches"] == []
+        assert "500" in result["error"]
+
+    def test_save_manifest_includes_branch_lifecycle_fields(self, tmp_path):
+        """Should persist delete_branch_on_merge and stale branch fields in JSON and CSV."""
+        auditor = GitHubRulesetAuditor("test_token")
+        auditor.authenticated_user = {"login": "testuser"}
+        auditor.authenticated_user_id = 123
+        auditor.manifest = [
+            {
+                "repo_name": "demo",
+                "full_name": "testuser/demo",
+                "default_branch": "main",
+                "html_url": "https://github.com/testuser/demo",
+                "has_ruleset": True,
+                "ruleset_name": "default-branch-protection",
+                "enforcement": "active",
+                "is_active": True,
+                "missing_rules": [],
+                "has_legacy_protection": False,
+                "has_codeowners": True,
+                "codeowners_path": ".github/CODEOWNERS",
+                "codeowners_errors": [],
+                "delete_branch_on_merge": False,
+                "stale_branch_days": 90,
+                "stale_branch_count": 2,
+                "stale_branches": [
+                    {"name": "old-a", "days_since_last_commit": 120},
+                    {"name": "old-b", "days_since_last_commit": 95},
+                ],
+                "action_taken": None,
+                "error": None,
+            }
+        ]
+
+        json_path, csv_path = auditor.save_manifest(str(tmp_path))
+
+        with open(json_path) as f:
+            data = json.load(f)
+        assert data["delete_branch_on_merge_enabled"] == 0
+        assert data["delete_branch_on_merge_disabled"] == 1
+        assert data["total_stale_branches"] == 2
+        assert data["repositories"][0]["delete_branch_on_merge"] is False
+        assert data["repositories"][0]["stale_branch_count"] == 2
+
+        with open(csv_path, newline="") as f:
+            rows = list(csv.DictReader(f))
+        assert len(rows) == 1
+        assert rows[0]["delete_branch_on_merge"] == "False"
+        assert rows[0]["stale_branch_count"] == "2"
+        assert rows[0]["stale_branches"] == "old-a;old-b"
+
+
 class TestCSVParsing:
     """Test CSV manifest parsing."""
 
@@ -459,18 +629,388 @@ class TestRepoFiltering:
         assert should_skip is False
 
 
-# Integration test placeholder - requires real token
+# Integration test placeholder - mocked so tests run offline without real tokens
 class TestIntegration:
-    """Integration tests (require GITHUB_TOKEN env var)."""
+    """Authentication flow tests (mocked for offline reliability)."""
 
-    @pytest.mark.skipif(
-        not os.environ.get("GITHUB_TOKEN"),
-        reason="GITHUB_TOKEN not set"
-    )
-    def test_can_authenticate(self):
-        """Should authenticate with real token."""
-        token = os.environ.get("GITHUB_TOKEN")
-        auditor = GitHubRulesetAuditor(token)
+    @patch("requests.get")
+    def test_can_authenticate(self, mock_get):
+        """Should authenticate without requiring real credentials or network access."""
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"login": "mockuser", "id": 42}
+        mock_get.return_value = mock_response
+
+        auditor = GitHubRulesetAuditor("fake_test_token")
         user = auditor.get_authenticated_user()
         assert "login" in user
         assert "id" in user
+        assert user["login"] == "mockuser"
+        assert user["id"] == 42
+        mock_get.assert_called_once()
+
+
+class TestCoreCoverage:
+    """Comprehensive unit tests for API helpers, orchestration, and CLI."""
+
+    @patch("requests.get")
+    def test_get_authenticated_user_error_exits(self, mock_get):
+        mock_get.return_value = Mock(status_code=401, text="Unauthorized")
+        auditor = GitHubRulesetAuditor("bad")
+        with pytest.raises(SystemExit):
+            auditor.get_authenticated_user()
+
+    @patch("requests.get")
+    def test_get_repos_filters_visibility_and_paginates(self, mock_get):
+        page1 = Mock(status_code=200)
+        page1.json.return_value = [
+            {"name": "pub", "private": False, "archived": False, "fork": False},
+            {"name": "priv", "private": True, "archived": False, "fork": False},
+            {"name": "arch", "private": False, "archived": True, "fork": False},
+            {"name": "frk", "private": False, "archived": False, "fork": True},
+        ]
+        page2 = Mock(status_code=200)
+        page2.json.return_value = []
+        mock_get.side_effect = [page1, page2]
+
+        auditor = GitHubRulesetAuditor("tok")
+        assert [r["name"] for r in auditor.get_repos(username="u", visibility="public")] == ["pub"]
+
+        mock_get.side_effect = [page1, page2]
+        assert [r["name"] for r in auditor.get_repos(org="o", visibility="private")] == ["priv"]
+
+        mock_get.side_effect = [page1, page2]
+        assert [r["name"] for r in auditor.get_repos(username="u", visibility="all")] == ["pub", "priv"]
+
+    @patch("requests.get")
+    def test_get_repos_api_error_exits(self, mock_get):
+        mock_get.return_value = Mock(status_code=500, text="boom")
+        auditor = GitHubRulesetAuditor("tok")
+        with pytest.raises(SystemExit):
+            auditor.get_repos(username="u")
+
+    @patch("requests.get")
+    def test_get_legacy_branch_protection_error(self, mock_get):
+        mock_get.return_value = Mock(status_code=403, text="forbidden")
+        res = GitHubRulesetAuditor("tok").get_legacy_branch_protection("o", "r", "main")
+        assert res["has_legacy_protection"] is None
+        assert "403" in res["error"]
+
+    @patch("requests.get")
+    def test_check_codeowners_api_error(self, mock_get):
+        mock_get.return_value = Mock(status_code=500, text="err")
+        res = GitHubRulesetAuditor("tok").check_codeowners("o", "r")
+        assert res["has_codeowners"] is None
+        assert "500" in res["error"]
+
+    @patch("requests.get")
+    @patch("requests.post")
+    @patch("requests.put")
+    def test_create_or_update_codeowners_error_paths(self, mock_put, mock_post, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+
+        mock_get.return_value = Mock(status_code=404, text="no ref")
+        assert not auditor.create_or_update_codeowners("o", "r", "* @o\n", create_pr=True)["success"]
+
+        mock_get.return_value = Mock(status_code=200)
+        mock_get.return_value.json.return_value = {"object": {"sha": "abc"}}
+        mock_post.return_value = Mock(status_code=422, text="exists")
+        assert not auditor.create_or_update_codeowners("o", "r", "* @o\n", create_pr=True)["success"]
+
+        mock_put.return_value = Mock(status_code=403, text="denied")
+        assert not auditor.create_or_update_codeowners("o", "r", "* @o\n", existing_sha="old")["success"]
+
+        mock_put.return_value = Mock(status_code=201)
+        mock_put.return_value.json.return_value = {"content": {}}
+        mock_post.side_effect = [Mock(status_code=201), Mock(status_code=422, text="pr fail")]
+        assert not auditor.create_or_update_codeowners("o", "r", "* @o\n", create_pr=True)["success"]
+
+    @patch("builtins.input")
+    def test_prompt_setup_codeowners_skip_and_dry_run(self, mock_input):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_input.side_effect = ["", "", "n"]
+        assert auditor.prompt_setup_codeowners("o", "r", "main")["skipped"] is True
+
+        mock_input.side_effect = ["@team", "/src/", "@devs", "", "y", "p"]
+        res = auditor.prompt_setup_codeowners("o", "r", "main", dry_run=True)
+        assert res["success"] is True and res["dry_run"] is True and res["mode"] == "pr"
+
+        mock_input.side_effect = ["", "", "y", "d"]
+        with patch.object(auditor, "create_or_update_codeowners", return_value={"success": True}) as mock_co:
+            assert auditor.prompt_setup_codeowners("o", "r", "main", dry_run=False)["success"] is True
+            mock_co.assert_called_once()
+
+    @patch("requests.get")
+    def test_get_ruleset_details_success_and_error(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        ok = Mock(status_code=200)
+        ok.json.return_value = {"id": 1}
+        mock_get.return_value = ok
+        assert auditor.get_ruleset_details("o", "r", 1) == {"id": 1}
+
+        mock_get.return_value = Mock(status_code=500, text="boom")
+        assert "error" in auditor.get_ruleset_details("o", "r", 1)
+
+    @patch.object(GitHubRulesetAuditor, "get_ruleset_details")
+    @patch.object(GitHubRulesetAuditor, "get_repo_rulesets")
+    def test_check_default_branch_ruleset_edge_cases(self, mock_list, mock_details):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_list.return_value = {"error": "500: fail"}
+        assert auditor.check_default_branch_ruleset("o", "r", "main")["has_ruleset"] is None
+
+        mock_list.return_value = [{"name": "no-id"}, {"id": 2}]
+        mock_details.return_value = {"error": "404"}
+        assert auditor.check_default_branch_ruleset("o", "r", "main")["has_ruleset"] is False
+
+    @patch("requests.post")
+    def test_create_default_ruleset_org_bypass(self, mock_post):
+        mock_post.return_value = Mock(status_code=200)
+        mock_post.return_value.json.return_value = {"id": 1}
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user_id = 77
+        assert auditor.create_default_ruleset("org", "repo", is_org=True)["success"] is True
+        actor = mock_post.call_args[1]["json"]["bypass_actors"][0]
+        assert actor["actor_type"] == "User" and actor["actor_id"] == 77
+
+    @patch("requests.get")
+    def test_branch_and_commit_helpers_error_and_empty_paths(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_get.return_value = Mock(status_code=404, text="nope")
+        assert auditor.check_delete_branch_on_merge("o", "r")["delete_branch_on_merge"] is None
+        assert "error" in auditor.get_repo_branches("o", "r")
+        assert auditor.get_commit_date("o", "r", "sha") is None
+
+        empty_page = Mock(status_code=200)
+        empty_page.json.return_value = []
+        mock_get.return_value = empty_page
+        assert auditor.get_repo_branches("o", "r") == []
+
+        commit_ok = Mock(status_code=200)
+        commit_ok.json.return_value = {"commit": {"author": {"date": "2026-01-01T00:00:00Z"}}}
+        mock_get.return_value = commit_ok
+        assert auditor.get_commit_date("o", "r", "sha") == "2026-01-01T00:00:00Z"
+
+    @patch.object(GitHubRulesetAuditor, "get_commit_date", return_value=None)
+    @patch.object(GitHubRulesetAuditor, "get_repo_branches")
+    def test_check_stale_branches_skips_missing_metadata(self, mock_branches, _mock_date):
+        mock_branches.return_value = [
+            {"name": "", "commit": {"sha": "s1"}},
+            {"name": "no-sha", "commit": {}},
+            {"name": "no-date", "commit": {"sha": "s2"}},
+        ]
+        res = GitHubRulesetAuditor("tok").check_stale_branches("o", "r", "main")
+        assert res["stale_branch_count"] == 0
+
+    @patch.object(GitHubRulesetAuditor, "enable_delete_branch_on_merge")
+    @patch.object(GitHubRulesetAuditor, "create_default_ruleset")
+    @patch.object(GitHubRulesetAuditor, "prompt_setup_codeowners")
+    @patch.object(GitHubRulesetAuditor, "check_stale_branches")
+    @patch.object(GitHubRulesetAuditor, "check_delete_branch_on_merge")
+    @patch.object(GitHubRulesetAuditor, "check_codeowners")
+    @patch.object(GitHubRulesetAuditor, "get_legacy_branch_protection")
+    @patch.object(GitHubRulesetAuditor, "check_default_branch_ruleset")
+    @patch.object(GitHubRulesetAuditor, "get_repos")
+    @patch.object(GitHubRulesetAuditor, "get_authenticated_user")
+    def test_process_repos_all_branches_and_summary(
+        self, mock_user, mock_repos, mock_ruleset, mock_legacy, mock_co,
+        mock_dom, mock_stale, mock_prompt_co, mock_create, mock_enable_dom
+    ):
+        mock_user.return_value = {"login": "me", "id": 1}
+        mock_repos.return_value = [
+            {"name": "r1", "full_name": "me/r1", "default_branch": "main", "html_url": "u1"},
+            {"name": "r2", "full_name": "me/r2", "default_branch": "main", "html_url": "u2"},
+            {"name": "r3", "full_name": "me/r3", "default_branch": "main", "html_url": "u3"},
+            {"name": "r4", "full_name": "me/r4", "default_branch": "main", "html_url": "u4"},
+            {"name": "r5", "full_name": "me/r5", "default_branch": "main", "html_url": "u5"},
+        ]
+        mock_ruleset.side_effect = [
+            {"has_ruleset": False},
+            {"has_ruleset": True, "ruleset_name": "full", "enforcement": "active", "is_active": True, "missing_rules": [], "is_fully_protected": True, "bypass_actors": []},
+            {"has_ruleset": True, "ruleset_name": "inc", "enforcement": "evaluate", "is_active": False, "missing_rules": ["deletion"], "is_fully_protected": False, "bypass_actors": []},
+            {"has_ruleset": None, "error": "api err"},
+            {"has_ruleset": False},
+        ]
+        mock_legacy.side_effect = [
+            {"has_legacy_protection": False},
+            {"has_legacy_protection": False},
+            {"has_legacy_protection": False},
+            {"has_legacy_protection": False},
+            {"has_legacy_protection": True},
+        ]
+        mock_co.side_effect = [
+            {"has_codeowners": False, "codeowners_errors": []},
+            {"has_codeowners": True, "codeowners_path": ".github/CODEOWNERS", "codeowners_errors": []},  # re-check r1
+            {"has_codeowners": True, "codeowners_path": ".github/CODEOWNERS", "codeowners_errors": []},  # r2 valid
+            {"has_codeowners": True, "codeowners_path": "CODEOWNERS", "codeowners_errors": [{"m": "bad"}]},  # r3
+            {"has_codeowners": True, "codeowners_path": "CODEOWNERS", "codeowners_errors": [{"m": "bad"}]},  # re-check r3
+            {"has_codeowners": False, "codeowners_errors": []},  # r4
+            {"has_codeowners": False, "codeowners_errors": []},  # re-check r4
+            {"has_codeowners": False, "codeowners_errors": []},  # r5
+            {"has_codeowners": False, "codeowners_errors": []},  # re-check r5
+        ]
+        mock_prompt_co.return_value = {"success": True, "dry_run": False}
+        mock_dom.side_effect = [
+            {"delete_branch_on_merge": False, "error": None},
+            {"delete_branch_on_merge": True, "error": None},
+            {"delete_branch_on_merge": False, "error": None},
+            {"delete_branch_on_merge": None, "error": "dom err"},
+            {"delete_branch_on_merge": True, "error": None},
+        ]
+        mock_enable_dom.side_effect = [
+            {"success": True},
+            {"success": False, "error": "403"},
+        ]
+        stale_six = [{"name": f"b{i}", "days_since_last_commit": 100 + i} for i in range(6)]
+        mock_stale.side_effect = [
+            {"stale_branch_count": 0, "stale_branches": [], "error": None},
+            {"stale_branch_count": 6, "stale_branches": stale_six, "error": None},
+            {"stale_branch_count": None, "stale_branches": [], "error": "stale err"},
+            {"stale_branch_count": 0, "stale_branches": [], "error": None},
+            {"stale_branch_count": 0, "stale_branches": [], "error": None},
+        ]
+        mock_create.side_effect = [
+            {"success": True},
+            {"success": False, "error": "422"},
+        ]
+
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user = {"login": "me"}
+        auditor.authenticated_user_id = 1
+        manifest = auditor.process_repos(
+            username="me",
+            apply_ruleset=True,
+            dry_run=False,
+            setup_codeowners=True,
+            require_codeowners=True,
+            enable_delete_branch_on_merge=True,
+        )
+        assert len(manifest) == 5
+        assert manifest[0]["action_taken"] == "ruleset_created"
+        assert manifest[4]["action_taken"] == "creation_failed"
+        assert manifest[0]["delete_branch_on_merge"] is True
+        auditor.print_summary()
+
+    @patch.object(GitHubRulesetAuditor, "create_default_ruleset")
+    @patch.object(GitHubRulesetAuditor, "check_stale_branches")
+    @patch.object(GitHubRulesetAuditor, "check_delete_branch_on_merge")
+    @patch.object(GitHubRulesetAuditor, "check_codeowners")
+    @patch.object(GitHubRulesetAuditor, "get_legacy_branch_protection")
+    @patch.object(GitHubRulesetAuditor, "check_default_branch_ruleset")
+    @patch.object(GitHubRulesetAuditor, "get_repos")
+    @patch.object(GitHubRulesetAuditor, "get_authenticated_user")
+    def test_process_repos_dry_run_modes(
+        self, mock_user, mock_repos, mock_ruleset, mock_legacy, mock_co, mock_dom, mock_stale, _mock_create
+    ):
+        mock_user.return_value = {"login": "me", "id": 1}
+        mock_repos.return_value = [{"name": "r1", "full_name": "me/r1", "default_branch": "main", "html_url": "u1"}]
+        mock_ruleset.return_value = {"has_ruleset": False}
+        mock_legacy.return_value = {"has_legacy_protection": False}
+        mock_co.return_value = {"has_codeowners": True, "codeowners_path": "CODEOWNERS", "codeowners_errors": []}
+        mock_dom.return_value = {"delete_branch_on_merge": False, "error": None}
+        mock_stale.return_value = {"stale_branch_count": 0, "stale_branches": [], "error": None}
+
+        auditor = GitHubRulesetAuditor("tok")
+        manifest = auditor.process_repos(
+            username="me", apply_ruleset=True, dry_run=True, require_codeowners=True, enable_delete_branch_on_merge=True
+        )
+        assert manifest[0]["action_taken"] == "dry_run_would_create"
+
+    @patch.object(GitHubRulesetAuditor, "create_default_ruleset")
+    @patch.object(GitHubRulesetAuditor, "get_authenticated_user")
+    def test_apply_from_csv_all_paths(self, mock_user, mock_create, tmp_path):
+        mock_user.return_value = {"login": "me", "id": 1}
+        csv_file = tmp_path / "m.csv"
+        with open(csv_file, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["repo_name", "full_name", "has_ruleset", "apply_protection"])
+            writer.writerow(["skip", "me/skip", "False", "NO"])
+            writer.writerow(["done", "me/done", "True", "YES"])
+            writer.writerow(["ok", "me/ok", "False", "YES"])
+            writer.writerow(["fail", "org/fail", "False", "YES"])
+
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user = {"login": "me"}
+        dry = auditor.apply_from_csv(str(csv_file), dry_run=True)
+        assert dry == {"applied": 2, "skipped": 1, "failed": 0, "already_protected": 1}
+
+        mock_create.side_effect = [{"success": True}, {"success": False, "error": "boom"}]
+        real = auditor.apply_from_csv(str(csv_file), dry_run=False)
+        assert real == {"applied": 1, "skipped": 1, "failed": 1, "already_protected": 1}
+
+    def test_main_error_and_csv_modes(self, tmp_path, monkeypatch):
+        import github_ruleset_auditor as mod
+
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        monkeypatch.setattr(sys, "argv", ["prog", "-u", "me"])
+        with pytest.raises(SystemExit):
+            mod.main()
+
+        monkeypatch.setattr(sys, "argv", ["prog", "-u", "me", "-t", "tok", "--stale-branch-days", "-1"])
+        with pytest.raises(SystemExit):
+            mod.main()
+
+        monkeypatch.setattr(sys, "argv", ["prog", "-f", str(tmp_path / "missing.csv"), "-t", "tok"])
+        with pytest.raises(SystemExit):
+            mod.main()
+
+        csv_file = tmp_path / "real.csv"
+        csv_file.write_text("repo_name,full_name,has_ruleset,apply_protection\n")
+        monkeypatch.setattr(sys, "argv", ["prog", "-f", str(csv_file), "-t", "tok", "--dry-run"])
+        with patch.object(GitHubRulesetAuditor, "apply_from_csv") as mock_apply:
+            mod.main()
+            mock_apply.assert_called_once_with(str(csv_file), dry_run=True)
+
+    @patch("requests.get")
+    def test_main_single_repo_mode(self, mock_get, monkeypatch):
+        import github_ruleset_auditor as mod
+
+        # 404 repo lookup
+        mock_get.return_value = Mock(status_code=404)
+        monkeypatch.setattr(sys, "argv", ["prog", "-u", "me", "-r", "missing", "-t", "tok"])
+        with patch.object(GitHubRulesetAuditor, "get_authenticated_user"):
+            with pytest.raises(SystemExit):
+                mod.main()
+
+        repo_ok = Mock(status_code=200)
+        repo_ok.json.return_value = {"default_branch": "main", "delete_branch_on_merge": False}
+        mock_get.return_value = repo_ok
+        monkeypatch.setattr(
+            sys, "argv",
+            ["prog", "-u", "me", "-r", "demo", "-t", "tok", "--apply", "--setup-codeowners",
+             "--require-codeowners", "--enable-delete-branch-on-merge"]
+        )
+        with patch.object(GitHubRulesetAuditor, "get_authenticated_user"), \
+             patch.object(GitHubRulesetAuditor, "check_default_branch_ruleset", return_value={"has_ruleset": False}), \
+             patch.object(GitHubRulesetAuditor, "get_legacy_branch_protection", return_value={"has_legacy_protection": False}), \
+             patch.object(GitHubRulesetAuditor, "check_codeowners", side_effect=[
+                 {"has_codeowners": False, "codeowners_errors": []},
+                 {"has_codeowners": True, "codeowners_path": ".github/CODEOWNERS", "codeowners_errors": []},
+             ]), \
+             patch.object(GitHubRulesetAuditor, "prompt_setup_codeowners", return_value={"success": True, "mode": "pr", "pr_url": "url"}), \
+             patch.object(GitHubRulesetAuditor, "check_stale_branches", return_value={"stale_branch_count": 1, "stale_branches": [{"name": "old", "days_since_last_commit": 100, "last_commit_date": "2026-01-01"}], "error": None}), \
+             patch.object(GitHubRulesetAuditor, "enable_delete_branch_on_merge", return_value={"success": True}), \
+             patch.object(GitHubRulesetAuditor, "create_default_ruleset", return_value={"success": True}):
+            mod.main()
+
+    def test_main_single_repo_dry_run_and_full_scan(self, tmp_path, monkeypatch):
+        import github_ruleset_auditor as mod
+
+        repo_ok = Mock(status_code=200)
+        repo_ok.json.return_value = {"default_branch": "main", "delete_branch_on_merge": False}
+        monkeypatch.setattr(
+            sys, "argv",
+            ["prog", "-u", "me", "-r", "demo", "-t", "tok", "--apply", "--dry-run", "--enable-delete-branch-on-merge"]
+        )
+        with patch("requests.get", return_value=repo_ok), \
+             patch.object(GitHubRulesetAuditor, "get_authenticated_user"), \
+             patch.object(GitHubRulesetAuditor, "check_default_branch_ruleset", return_value={"has_ruleset": True, "ruleset_name": "rs", "enforcement": "active", "is_active": True, "missing_rules": [], "is_fully_protected": True}), \
+             patch.object(GitHubRulesetAuditor, "get_legacy_branch_protection", return_value={"has_legacy_protection": False}), \
+             patch.object(GitHubRulesetAuditor, "check_codeowners", return_value={"has_codeowners": True, "codeowners_path": "CODEOWNERS", "codeowners_errors": [{"e": 1}]}), \
+             patch.object(GitHubRulesetAuditor, "check_stale_branches", return_value={"stale_branch_count": 0, "stale_branches": [], "error": None}):
+            mod.main()
+
+        monkeypatch.setattr(sys, "argv", ["prog", "-u", "me", "-t", "tok", "--output-dir", str(tmp_path)])
+        with patch.object(GitHubRulesetAuditor, "process_repos"), \
+             patch.object(GitHubRulesetAuditor, "save_manifest", return_value=("a.json", "a.csv")), \
+             patch.object(GitHubRulesetAuditor, "print_summary"):
+            mod.main()
