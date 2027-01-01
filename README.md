@@ -169,6 +169,19 @@ Optional:
                          Enable auto-delete of head branches on PR merge
   --stale-branch-days N  Flag non-default branches older than N days (default: 90)
   --ignore-branch PAT    Branch name/glob to skip in stale checks (repeatable)
+  --require-signatures   Require signed commits in created rulesets
+  --require-linear-history
+                         Require linear commit history in created rulesets
+  --required-status-check CTX
+                         Required CI check context for created rulesets (repeatable)
+  --no-strict-status-checks
+                         Disable strict status check policy
+  --require-last-push-approval
+                         Require approval of the most recent push
+  --require-thread-resolution
+                         Require review thread resolution before merge
+  --protect-tags         Create a release tag protection ruleset if missing
+  --tag-pattern PAT      Tag glob pattern for --protect-tags (default: v*)
   --version              Show version
 ```
 

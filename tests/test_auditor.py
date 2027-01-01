@@ -801,6 +801,12 @@ class TestCoreCoverage:
         res = GitHubRulesetAuditor("tok").check_stale_branches("o", "r", "main")
         assert res["stale_branch_count"] == 0
 
+    @patch.object(GitHubRulesetAuditor, "check_actions_workflow_permissions", return_value={"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False, "error": None})
+    @patch.object(GitHubRulesetAuditor, "check_dependabot_alerts", return_value={"dependabot_alerts": True, "error": None})
+    @patch.object(GitHubRulesetAuditor, "check_security_and_analysis", return_value={"secret_scanning": True, "secret_scanning_push_protection": True, "dependabot_security_updates": False, "error": None})
+    @patch.object(GitHubRulesetAuditor, "check_security_md", return_value={"has_security_md": True, "security_md_path": "SECURITY.md", "error": None})
+    @patch.object(GitHubRulesetAuditor, "create_tag_ruleset", return_value={"success": True})
+    @patch.object(GitHubRulesetAuditor, "check_tag_protection_ruleset", return_value={"has_tag_ruleset": False})
     @patch.object(GitHubRulesetAuditor, "enable_delete_branch_on_merge")
     @patch.object(GitHubRulesetAuditor, "create_default_ruleset")
     @patch.object(GitHubRulesetAuditor, "prompt_setup_codeowners")
@@ -813,7 +819,8 @@ class TestCoreCoverage:
     @patch.object(GitHubRulesetAuditor, "get_authenticated_user")
     def test_process_repos_all_branches_and_summary(
         self, mock_user, mock_repos, mock_ruleset, mock_legacy, mock_co,
-        mock_dom, mock_stale, mock_prompt_co, mock_create, mock_enable_dom
+        mock_dom, mock_stale, mock_prompt_co, mock_create, mock_enable_dom,
+        _m_tag_check, _m_tag_create, _m_sec_md, _m_sec_analysis, _m_dep_alerts, _m_actions,
     ):
         mock_user.return_value = {"login": "me", "id": 1}
         mock_repos.return_value = [
@@ -883,6 +890,8 @@ class TestCoreCoverage:
             setup_codeowners=True,
             require_codeowners=True,
             enable_delete_branch_on_merge=True,
+            protect_tags=True,
+            tag_pattern="v*",
         )
         assert len(manifest) == 5
         assert manifest[0]["action_taken"] == "ruleset_created"
@@ -890,6 +899,11 @@ class TestCoreCoverage:
         assert manifest[0]["delete_branch_on_merge"] is True
         auditor.print_summary()
 
+    @patch.object(GitHubRulesetAuditor, "check_actions_workflow_permissions", return_value={"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False, "error": None})
+    @patch.object(GitHubRulesetAuditor, "check_dependabot_alerts", return_value={"dependabot_alerts": False, "error": None})
+    @patch.object(GitHubRulesetAuditor, "check_security_and_analysis", return_value={"secret_scanning": None, "secret_scanning_push_protection": None, "dependabot_security_updates": None, "error": None})
+    @patch.object(GitHubRulesetAuditor, "check_security_md", return_value={"has_security_md": False, "security_md_path": None, "error": None})
+    @patch.object(GitHubRulesetAuditor, "check_tag_protection_ruleset", return_value={"has_tag_ruleset": False})
     @patch.object(GitHubRulesetAuditor, "create_default_ruleset")
     @patch.object(GitHubRulesetAuditor, "check_stale_branches")
     @patch.object(GitHubRulesetAuditor, "check_delete_branch_on_merge")
@@ -899,7 +913,8 @@ class TestCoreCoverage:
     @patch.object(GitHubRulesetAuditor, "get_repos")
     @patch.object(GitHubRulesetAuditor, "get_authenticated_user")
     def test_process_repos_dry_run_modes(
-        self, mock_user, mock_repos, mock_ruleset, mock_legacy, mock_co, mock_dom, mock_stale, _mock_create
+        self, mock_user, mock_repos, mock_ruleset, mock_legacy, mock_co, mock_dom, mock_stale, _mock_create,
+        _m_tag_check, _m_sec_md, _m_sec_analysis, _m_dep_alerts, _m_actions,
     ):
         mock_user.return_value = {"login": "me", "id": 1}
         mock_repos.return_value = [{"name": "r1", "full_name": "me/r1", "default_branch": "main", "html_url": "u1"}]
@@ -911,7 +926,8 @@ class TestCoreCoverage:
 
         auditor = GitHubRulesetAuditor("tok")
         manifest = auditor.process_repos(
-            username="me", apply_ruleset=True, dry_run=True, require_codeowners=True, enable_delete_branch_on_merge=True
+            username="me", apply_ruleset=True, dry_run=True, require_codeowners=True,
+            enable_delete_branch_on_merge=True, protect_tags=True,
         )
         assert manifest[0]["action_taken"] == "dry_run_would_create"
 
@@ -1014,3 +1030,122 @@ class TestCoreCoverage:
              patch.object(GitHubRulesetAuditor, "save_manifest", return_value=("a.json", "a.csv")), \
              patch.object(GitHubRulesetAuditor, "print_summary"):
             mod.main()
+
+
+class TestSecurityAndRulesetEnhancements:
+    """Test repo-level security audits, extra ruleset rules, and tag protection."""
+
+    @patch("requests.get")
+    def test_check_security_and_analysis_from_repo_data_and_fetch(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        res = auditor.check_security_and_analysis(
+            "o", "r",
+            repo_data={
+                "security_and_analysis": {
+                    "secret_scanning": {"status": "enabled"},
+                    "secret_scanning_push_protection": {"status": "disabled"},
+                    "dependabot_security_updates": {"status": "enabled"},
+                }
+            },
+        )
+        assert res["secret_scanning"] is True
+        assert res["secret_scanning_push_protection"] is False
+        assert res["dependabot_security_updates"] is True
+        mock_get.assert_not_called()
+
+        ok = Mock(status_code=200)
+        ok.json.return_value = {"security_and_analysis": None}
+        mock_get.return_value = ok
+        assert auditor.check_security_and_analysis("o", "r")["secret_scanning"] is None
+
+        mock_get.return_value = Mock(status_code=403, text="forbidden")
+        assert "403" in auditor.check_security_and_analysis("o", "r")["error"]
+
+    @patch("requests.get")
+    def test_check_dependabot_alerts(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_get.return_value = Mock(status_code=204)
+        assert auditor.check_dependabot_alerts("o", "r")["dependabot_alerts"] is True
+        mock_get.return_value = Mock(status_code=404)
+        assert auditor.check_dependabot_alerts("o", "r")["dependabot_alerts"] is False
+        mock_get.return_value = Mock(status_code=500, text="err")
+        assert auditor.check_dependabot_alerts("o", "r")["dependabot_alerts"] is None
+
+    @patch("requests.get")
+    def test_check_actions_workflow_permissions(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        ok = Mock(status_code=200)
+        ok.json.return_value = {
+            "default_workflow_permissions": "read",
+            "can_approve_pull_request_reviews": False,
+        }
+        mock_get.return_value = ok
+        res = auditor.check_actions_workflow_permissions("o", "r")
+        assert res["default_workflow_permissions"] == "read"
+        assert res["can_approve_pull_request_reviews"] is False
+
+        mock_get.return_value = Mock(status_code=403, text="denied")
+        assert "403" in auditor.check_actions_workflow_permissions("o", "r")["error"]
+
+    @patch("requests.get")
+    def test_check_security_md(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_get.side_effect = [Mock(status_code=404), Mock(status_code=200)]
+        res = auditor.check_security_md("o", "r")
+        assert res == {"has_security_md": True, "security_md_path": "SECURITY.md", "error": None}
+
+        mock_get.side_effect = None
+        mock_get.return_value = Mock(status_code=404)
+        assert auditor.check_security_md("o", "r")["has_security_md"] is False
+
+        mock_get.return_value = Mock(status_code=500, text="boom")
+        assert auditor.check_security_md("o", "r")["has_security_md"] is None
+
+    @patch.object(GitHubRulesetAuditor, "get_ruleset_details")
+    @patch.object(GitHubRulesetAuditor, "get_repo_rulesets")
+    def test_check_tag_protection_ruleset(self, mock_list, mock_details):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_list.return_value = [{"id": 1, "target": "branch"}, {"id": 2, "target": "tag"}]
+        mock_details.return_value = {"name": "tags", "enforcement": "active"}
+        res = auditor.check_tag_protection_ruleset("o", "r")
+        assert res == {"has_tag_ruleset": True, "tag_ruleset_name": "tags", "tag_ruleset_active": True}
+
+        mock_list.return_value = {"error": "500"}
+        assert auditor.check_tag_protection_ruleset("o", "r")["has_tag_ruleset"] is None
+
+        mock_list.return_value = []
+        assert auditor.check_tag_protection_ruleset("o", "r")["has_tag_ruleset"] is False
+
+    @patch("requests.post")
+    def test_create_tag_ruleset_and_extra_branch_rules(self, mock_post):
+        ok = Mock(status_code=201)
+        ok.json.return_value = {"id": 9}
+        mock_post.return_value = ok
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user_id = 1
+
+        res = auditor.create_tag_ruleset("o", "r", tag_pattern="v*")
+        assert res["success"] is True
+        tag_payload = mock_post.call_args[1]["json"]
+        assert tag_payload["target"] == "tag"
+        assert tag_payload["conditions"]["ref_name"]["include"] == ["refs/tags/v*"]
+
+        res2 = auditor.create_default_ruleset(
+            "o", "r",
+            require_signatures=True,
+            require_linear_history=True,
+            required_status_checks=["test (3.12)"],
+            strict_status_checks=True,
+            require_last_push_approval=True,
+            required_review_thread_resolution=True,
+        )
+        assert res2["success"] is True
+        rules = mock_post.call_args[1]["json"]["rules"]
+        rule_types = {r["type"] for r in rules}
+        assert {"required_signatures", "required_linear_history", "required_status_checks"}.issubset(rule_types)
+        pr_rule = next(r for r in rules if r["type"] == "pull_request")
+        assert pr_rule["parameters"]["require_last_push_approval"] is True
+        assert pr_rule["parameters"]["required_review_thread_resolution"] is True
+
+        mock_post.return_value = Mock(status_code=422, text="bad")
+        assert auditor.create_tag_ruleset("o", "r")["success"] is False

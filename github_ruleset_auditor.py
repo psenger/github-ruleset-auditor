@@ -60,6 +60,7 @@ except PackageNotFoundError:
 class GitHubRulesetAuditor:
     REQUIRED_RULE_TYPES = ("deletion", "non_fast_forward", "pull_request")
     CODEOWNERS_PATHS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+    SECURITY_MD_PATHS = (".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md")
 
     def __init__(self, token: str):
         self.token = token
@@ -190,6 +191,86 @@ class GitHubRulesetAuditor:
             return {"has_legacy_protection": False}
         else:
             return {"has_legacy_protection": None, "error": f"{response.status_code}: {response.text}"}
+
+    def check_security_and_analysis(self, owner: str, repo: str, repo_data: Optional[dict] = None) -> dict:
+        """Read secret scanning, push protection, and Dependabot security updates status."""
+        sa = repo_data.get("security_and_analysis") if repo_data is not None and "security_and_analysis" in repo_data else None
+        if repo_data is None or "security_and_analysis" not in repo_data:
+            url = f"{self.base_url}/repos/{owner}/{repo}"
+            response = requests.get(url, headers=self.headers)
+            if response.status_code != 200:
+                return {
+                    "secret_scanning": None,
+                    "secret_scanning_push_protection": None,
+                    "dependabot_security_updates": None,
+                    "error": f"{response.status_code}: {response.text}",
+                }
+            sa = response.json().get("security_and_analysis")
+
+        if not isinstance(sa, dict):
+            return {
+                "secret_scanning": None,
+                "secret_scanning_push_protection": None,
+                "dependabot_security_updates": None,
+                "error": None,
+            }
+
+        def _status(key: str) -> Optional[bool]:
+            entry = sa.get(key)
+            if isinstance(entry, dict) and "status" in entry:
+                return entry["status"] == "enabled"
+            return None
+
+        return {
+            "secret_scanning": _status("secret_scanning"),
+            "secret_scanning_push_protection": _status("secret_scanning_push_protection"),
+            "dependabot_security_updates": _status("dependabot_security_updates"),
+            "error": None,
+        }
+
+    def check_dependabot_alerts(self, owner: str, repo: str) -> dict:
+        """Check whether Dependabot vulnerability alerts are enabled."""
+        url = f"{self.base_url}/repos/{owner}/{repo}/vulnerability-alerts"
+        response = requests.get(url, headers=self.headers)
+        if response.status_code == 204:
+            return {"dependabot_alerts": True, "error": None}
+        elif response.status_code == 404:
+            return {"dependabot_alerts": False, "error": None}
+        return {"dependabot_alerts": None, "error": f"{response.status_code}: {response.text}"}
+
+    def check_actions_workflow_permissions(self, owner: str, repo: str) -> dict:
+        """Check default GitHub Actions workflow permissions for a repository."""
+        url = f"{self.base_url}/repos/{owner}/{repo}/actions/permissions/workflow"
+        response = requests.get(url, headers=self.headers)
+        if response.status_code == 200:
+            data = response.json()
+            return {
+                "default_workflow_permissions": data.get("default_workflow_permissions"),
+                "can_approve_pull_request_reviews": data.get("can_approve_pull_request_reviews"),
+                "error": None,
+            }
+        return {
+            "default_workflow_permissions": None,
+            "can_approve_pull_request_reviews": None,
+            "error": f"{response.status_code}: {response.text}",
+        }
+
+    def check_security_md(self, owner: str, repo: str) -> dict:
+        """Check whether a SECURITY.md file exists in standard locations."""
+        for path in self.SECURITY_MD_PATHS:
+            url = f"{self.base_url}/repos/{owner}/{repo}/contents/{path}"
+            response = requests.get(url, headers=self.headers)
+            if response.status_code == 200:
+                return {"has_security_md": True, "security_md_path": path, "error": None}
+            elif response.status_code == 404:
+                continue
+            else:
+                return {
+                    "has_security_md": None,
+                    "security_md_path": None,
+                    "error": f"{response.status_code}: {response.text}",
+                }
+        return {"has_security_md": False, "security_md_path": None, "error": None}
 
     def check_delete_branch_on_merge(self, owner: str, repo: str, repo_data: Optional[dict] = None) -> dict:
         """Check whether delete_branch_on_merge is enabled on a repository.
@@ -553,6 +634,79 @@ class GitHubRulesetAuditor:
 
         return {"has_ruleset": False}
 
+    def _build_bypass_actors(self, is_org: bool = False, bypass_mode: str = "always") -> list:
+        """Build bypass_actors list for org vs personal repositories."""
+        if is_org:
+            return [
+                {
+                    "actor_id": self.authenticated_user_id,
+                    "actor_type": "User",
+                    "bypass_mode": bypass_mode,
+                }
+            ]
+        # RepositoryRole IDs: 1=Read, 2=Triage, 4=Write, 5=Maintain
+        return [
+            {
+                "actor_id": 5,
+                "actor_type": "RepositoryRole",
+                "bypass_mode": bypass_mode,
+            }
+        ]
+
+    def check_tag_protection_ruleset(self, owner: str, repo: str) -> dict:
+        """Check if an active tag protection ruleset exists."""
+        rulesets = self.get_repo_rulesets(owner, repo)
+        if isinstance(rulesets, dict) and "error" in rulesets:
+            return {"has_tag_ruleset": None, "error": rulesets["error"]}
+
+        for ruleset in rulesets:
+            if ruleset.get("target") != "tag":
+                continue
+            ruleset_id = ruleset.get("id")
+            if not ruleset_id:
+                continue
+            details = self.get_ruleset_details(owner, repo, ruleset_id)
+            if isinstance(details, dict) and "error" in details:
+                continue
+            return {
+                "has_tag_ruleset": True,
+                "tag_ruleset_name": details.get("name"),
+                "tag_ruleset_active": details.get("enforcement") == "active",
+            }
+        return {"has_tag_ruleset": False}
+
+    def create_tag_ruleset(
+        self,
+        owner: str,
+        repo: str,
+        is_org: bool = False,
+        bypass_mode: str = "always",
+        tag_pattern: str = "v*",
+    ) -> dict:
+        """Create a tag protection ruleset to block rewriting or deleting release tags."""
+        url = f"{self.base_url}/repos/{owner}/{repo}/rulesets"
+        ref_pattern = tag_pattern if tag_pattern.startswith("refs/tags/") else f"refs/tags/{tag_pattern}"
+        ruleset_config = {
+            "name": "release-tag-protection",
+            "target": "tag",
+            "enforcement": "active",
+            "conditions": {
+                "ref_name": {
+                    "exclude": [],
+                    "include": [ref_pattern],
+                }
+            },
+            "rules": [
+                {"type": "deletion"},
+                {"type": "non_fast_forward"},
+            ],
+            "bypass_actors": self._build_bypass_actors(is_org=is_org, bypass_mode=bypass_mode),
+        }
+        response = requests.post(url, headers=self.headers, json=ruleset_config)
+        if response.status_code in [200, 201]:
+            return {"success": True, "ruleset": response.json()}
+        return {"success": False, "error": f"{response.status_code}: {response.text}"}
+
     def create_default_ruleset(
         self,
         owner: str,
@@ -560,6 +714,12 @@ class GitHubRulesetAuditor:
         is_org: bool = False,
         require_code_owner_review: bool = False,
         bypass_mode: str = "always",
+        require_signatures: bool = False,
+        require_linear_history: bool = False,
+        required_status_checks: Optional[list] = None,
+        strict_status_checks: bool = True,
+        require_last_push_approval: bool = False,
+        required_review_thread_resolution: bool = False,
     ) -> dict:
         """Create a ruleset for the default branch.
 
@@ -568,6 +728,33 @@ class GitHubRulesetAuditor:
         """
         url = f"{self.base_url}/repos/{owner}/{repo}/rulesets"
 
+        rules = [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+            {
+                "type": "pull_request",
+                "parameters": {
+                    "required_approving_review_count": 1,
+                    "dismiss_stale_reviews_on_push": True,
+                    "require_code_owner_review": require_code_owner_review,
+                    "require_last_push_approval": require_last_push_approval,
+                    "required_review_thread_resolution": required_review_thread_resolution,
+                },
+            },
+        ]
+        if require_signatures:
+            rules.append({"type": "required_signatures"})
+        if require_linear_history:
+            rules.append({"type": "required_linear_history"})
+        if required_status_checks:
+            rules.append({
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": strict_status_checks,
+                    "required_status_checks": [{"context": ctx} for ctx in required_status_checks],
+                },
+            })
+
         ruleset_config = {
             "name": "default-branch-protection",
             "target": "branch",
@@ -575,50 +762,12 @@ class GitHubRulesetAuditor:
             "conditions": {
                 "ref_name": {
                     "exclude": [],
-                    "include": ["~DEFAULT_BRANCH"]
+                    "include": ["~DEFAULT_BRANCH"],
                 }
             },
-            "rules": [
-                {
-                    "type": "deletion"
-                },
-                {
-                    "type": "non_fast_forward"
-                },
-                {
-                    "type": "pull_request",
-                    "parameters": {
-                        "required_approving_review_count": 1,
-                        "dismiss_stale_reviews_on_push": True,
-                        "require_code_owner_review": require_code_owner_review,
-                        "require_last_push_approval": False,
-                        "required_review_thread_resolution": False
-                    }
-                }
-            ],
+            "rules": rules,
+            "bypass_actors": self._build_bypass_actors(is_org=is_org, bypass_mode=bypass_mode),
         }
-
-        # Add bypass actors
-        # For org repos: use User type with authenticated user ID
-        # For personal repos: use RepositoryRole type (5 = Maintain role, includes owner)
-        if is_org:
-            ruleset_config["bypass_actors"] = [
-                {
-                    "actor_id": self.authenticated_user_id,
-                    "actor_type": "User",
-                    "bypass_mode": bypass_mode,
-                }
-            ]
-        else:
-            # RepositoryRole IDs: 1=Read, 2=Triage, 4=Write, 5=Maintain
-            # Owner has maintain+ permissions, so this gives them bypass
-            ruleset_config["bypass_actors"] = [
-                {
-                    "actor_id": 5,
-                    "actor_type": "RepositoryRole",
-                    "bypass_mode": bypass_mode,
-                }
-            ]
 
         response = requests.post(url, headers=self.headers, json=ruleset_config)
 
@@ -633,7 +782,15 @@ class GitHubRulesetAuditor:
                       require_codeowners: bool = False, bypass_mode: str = "always",
                       enable_delete_branch_on_merge: bool = False,
                       stale_branch_days: int = 90,
-                      ignore_branches: Optional[list] = None) -> list:
+                      ignore_branches: Optional[list] = None,
+                      require_signatures: bool = False,
+                      require_linear_history: bool = False,
+                      required_status_checks: Optional[list] = None,
+                      strict_status_checks: bool = True,
+                      require_last_push_approval: bool = False,
+                      required_review_thread_resolution: bool = False,
+                      protect_tags: bool = False,
+                      tag_pattern: str = "v*") -> list:
         """Process all repos, check ruleset status, and optionally apply rulesets."""
         # Get authenticated user first (needed for bypass actor)
         self.get_authenticated_user()
@@ -652,8 +809,13 @@ class GitHubRulesetAuditor:
             print(f"[{i}/{len(repos)}] {full_name} (branch: {default_branch})")
 
             ruleset_status = self.check_default_branch_ruleset(owner, repo_name, default_branch)
+            tag_ruleset_status = self.check_tag_protection_ruleset(owner, repo_name)
             legacy_status = self.get_legacy_branch_protection(owner, repo_name, default_branch)
             codeowners_status = self.check_codeowners(owner, repo_name)
+            security_md_status = self.check_security_md(owner, repo_name)
+            security_analysis_status = self.check_security_and_analysis(owner, repo_name, repo_data=repo)
+            dependabot_alerts_status = self.check_dependabot_alerts(owner, repo_name)
+            actions_perms_status = self.check_actions_workflow_permissions(owner, repo_name)
             delete_on_merge_status = self.check_delete_branch_on_merge(owner, repo_name, repo_data=repo)
             stale_status = self.check_stale_branches(
                 owner,
@@ -714,6 +876,16 @@ class GitHubRulesetAuditor:
                 "has_codeowners": codeowners_status.get("has_codeowners"),
                 "codeowners_path": codeowners_status.get("codeowners_path"),
                 "codeowners_errors": codeowners_status.get("codeowners_errors", []),
+                "has_security_md": security_md_status.get("has_security_md"),
+                "security_md_path": security_md_status.get("security_md_path"),
+                "has_tag_ruleset": tag_ruleset_status.get("has_tag_ruleset"),
+                "tag_ruleset_name": tag_ruleset_status.get("tag_ruleset_name"),
+                "secret_scanning": security_analysis_status.get("secret_scanning"),
+                "secret_scanning_push_protection": security_analysis_status.get("secret_scanning_push_protection"),
+                "dependabot_security_updates": security_analysis_status.get("dependabot_security_updates"),
+                "dependabot_alerts": dependabot_alerts_status.get("dependabot_alerts"),
+                "default_workflow_permissions": actions_perms_status.get("default_workflow_permissions"),
+                "can_approve_pull_request_reviews": actions_perms_status.get("can_approve_pull_request_reviews"),
                 "delete_branch_on_merge": delete_on_merge_val,
                 "stale_branch_days": stale_branch_days,
                 "stale_branch_count": stale_status.get("stale_branch_count"),
@@ -737,6 +909,12 @@ class GitHubRulesetAuditor:
                         is_org=bool(org),
                         require_code_owner_review=use_codeowner_review,
                         bypass_mode=bypass_mode,
+                        require_signatures=require_signatures,
+                        require_linear_history=require_linear_history,
+                        required_status_checks=required_status_checks,
+                        strict_status_checks=strict_status_checks,
+                        require_last_push_approval=require_last_push_approval,
+                        required_review_thread_resolution=required_review_thread_resolution,
                     )
                     if result.get("success"):
                         print(f"    ✓ Ruleset created successfully")
@@ -784,6 +962,24 @@ class GitHubRulesetAuditor:
                 print("    ✗ delete_branch_on_merge: disabled")
             elif delete_on_merge_status.get("error"):
                 print(f"    ⚠ delete_branch_on_merge: error ({delete_on_merge_status.get('error')})")
+
+            if protect_tags and tag_ruleset_status.get("has_tag_ruleset") is False:
+                if dry_run:
+                    print(f"    [DRY RUN] Would create tag ruleset ({tag_pattern}) for {full_name}")
+                else:
+                    tag_result = self.create_tag_ruleset(
+                        owner,
+                        repo_name,
+                        is_org=bool(org),
+                        bypass_mode=bypass_mode,
+                        tag_pattern=tag_pattern,
+                    )
+                    if tag_result.get("success"):
+                        manifest_entry["has_tag_ruleset"] = True
+                        manifest_entry["tag_ruleset_name"] = "release-tag-protection"
+                        print(f"    ✓ Tag ruleset created ({tag_pattern})")
+                    else:
+                        print(f"    ✗ Tag ruleset failed: {tag_result.get('error')}")
 
             stale_count = stale_status.get("stale_branch_count")
             stale_branches = stale_status.get("stale_branches", [])
@@ -838,6 +1034,10 @@ class GitHubRulesetAuditor:
                 "has_ruleset", "ruleset_name", "enforcement", "is_active",
                 "missing_rules", "has_legacy_protection", "has_codeowners",
                 "codeowners_path", "codeowners_errors_count",
+                "has_security_md", "security_md_path", "has_tag_ruleset",
+                "secret_scanning", "secret_scanning_push_protection",
+                "dependabot_security_updates", "dependabot_alerts",
+                "default_workflow_permissions", "can_approve_pull_request_reviews",
                 "delete_branch_on_merge", "stale_branch_count", "stale_branches",
                 "action_taken", "error", "apply_protection"
             ])
@@ -858,6 +1058,15 @@ class GitHubRulesetAuditor:
                     entry.get("has_codeowners"),
                     entry.get("codeowners_path"),
                     len(entry.get("codeowners_errors", [])),
+                    entry.get("has_security_md"),
+                    entry.get("security_md_path"),
+                    entry.get("has_tag_ruleset"),
+                    entry.get("secret_scanning"),
+                    entry.get("secret_scanning_push_protection"),
+                    entry.get("dependabot_security_updates"),
+                    entry.get("dependabot_alerts"),
+                    entry.get("default_workflow_permissions"),
+                    entry.get("can_approve_pull_request_reviews"),
                     entry.get("delete_branch_on_merge"),
                     entry.get("stale_branch_count"),
                     ";".join(b["name"] for b in entry.get("stale_branches", [])),
@@ -1011,6 +1220,22 @@ def main():
                         help="Flag non-default branches with no commits in N days (default: 90)")
     parser.add_argument("--ignore-branch", action="append", default=[], metavar="PATTERN",
                         help="Branch name or glob pattern to exclude from stale-branch checks (repeatable)")
+    parser.add_argument("--require-signatures", action="store_true",
+                        help="Require signed commits in created rulesets")
+    parser.add_argument("--require-linear-history", action="store_true",
+                        help="Require linear commit history (no merge commits) in created rulesets")
+    parser.add_argument("--required-status-check", action="append", default=[], metavar="CONTEXT",
+                        help="Required status check context name for created rulesets (repeatable)")
+    parser.add_argument("--no-strict-status-checks", action="store_true",
+                        help="Disable strict_required_status_checks_policy when status checks are required")
+    parser.add_argument("--require-last-push-approval", action="store_true",
+                        help="Require approval of the most recent push in created rulesets")
+    parser.add_argument("--require-thread-resolution", action="store_true",
+                        help="Require conversation thread resolution before merging in created rulesets")
+    parser.add_argument("--protect-tags", action="store_true",
+                        help="Create a release tag protection ruleset when none exists")
+    parser.add_argument("--tag-pattern", default="v*",
+                        help="Tag glob pattern for --protect-tags (default: v*)")
 
     args = parser.parse_args()
 
@@ -1172,6 +1397,12 @@ def main():
                     is_org=bool(args.org),
                     require_code_owner_review=use_codeowner_review,
                     bypass_mode=args.bypass_mode,
+                    require_signatures=args.require_signatures,
+                    require_linear_history=args.require_linear_history,
+                    required_status_checks=args.required_status_check or None,
+                    strict_status_checks=not args.no_strict_status_checks,
+                    require_last_push_approval=args.require_last_push_approval,
+                    required_review_thread_resolution=args.require_thread_resolution,
                 )
                 if result.get("success"):
                     print("SUCCESS: Ruleset created")
@@ -1192,6 +1423,14 @@ def main():
         enable_delete_branch_on_merge=args.enable_delete_branch_on_merge,
         stale_branch_days=args.stale_branch_days,
         ignore_branches=args.ignore_branch,
+        require_signatures=args.require_signatures,
+        require_linear_history=args.require_linear_history,
+        required_status_checks=args.required_status_check or None,
+        strict_status_checks=not args.no_strict_status_checks,
+        require_last_push_approval=args.require_last_push_approval,
+        required_review_thread_resolution=args.require_thread_resolution,
+        protect_tags=args.protect_tags,
+        tag_pattern=args.tag_pattern,
     )
 
     # Save manifest
