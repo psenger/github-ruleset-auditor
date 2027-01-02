@@ -1838,12 +1838,14 @@ document.getElementById("cards").innerHTML = cards.map(c =>
 document.getElementById("guide-tbody").innerHTML = Object.entries(TAG_DOCS).map(([key, d]) =>
   `<tr><td><span class="pill ${d.sev}">${esc(d.label)}</span></td><td>${esc(d.sev)}</td><td>${esc(d.meaning)}</td><td>${esc(d.impact)}</td><td>${esc(d.remediation)}</td></tr>`
 ).join("");
-function openDrawer(repoIdx, tagKey, rawLabel) {
+function openDrawer(repoIdx, tagKey, rawLabel, isPassing = false) {
   const r = REPOS[repoIdx];
   const d = TAG_DOCS[tagKey] || { label: rawLabel, sev: "muted", meaning: rawLabel, impact: "See repository details.", remediation: "Inspect the repository settings on GitHub.", cmd: "gh repo view {full_name}" };
   document.getElementById("drawer-title").textContent = d.label;
   document.getElementById("drawer-repo").textContent = r.full_name;
-  document.getElementById("drawer-sev").innerHTML = `<span class="pill ${d.sev}">${esc(rawLabel)}</span>`;
+  document.getElementById("drawer-sev").innerHTML = isPassing
+    ? `<span class="pill ok">passing: ${esc(rawLabel)}</span>`
+    : `<span class="pill ${d.sev}">${esc(rawLabel)}</span>`;
   document.getElementById("drawer-meaning").textContent = d.meaning;
   document.getElementById("drawer-impact").textContent = d.impact;
   document.getElementById("drawer-remediation").textContent = d.remediation;
@@ -1899,9 +1901,11 @@ function renderFilters() {
     btn.onclick = () => { activeFilter = btn.dataset.k; renderFilters(); render(); };
   });
 }
-function boolPill(val, okText = "on", badText = "off") {
-  if (val === true) return `<span class="pill ok">${okText}</span>`;
-  if (val === false) return `<span class="pill bad">${badText}</span>`;
+function statusPill(idx, val, okText, badText, tagKey) {
+  const d = TAG_DOCS[tagKey];
+  const tip = d ? `${d.meaning} Click for details.` : "Click for details.";
+  if (val === true) return `<span class="pill ok clickable" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(okText)}" data-passing="1" title="${esc(tip)}">${esc(okText)}</span>`;
+  if (val === false) return `<span class="pill bad clickable" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(badText)}" data-passing="0" title="${esc(tip)}">${esc(badText)}</span>`;
   return `<span class="pill muted">n/a</span>`;
 }
 function esc(s) {
@@ -1929,17 +1933,23 @@ function render() {
   });
   document.getElementById("count").textContent = `Showing ${rows.length} of ${REPOS.length} repositories`;
   document.getElementById("tbody").innerHTML = rows.map(r => {
+    const idx = REPOS.indexOf(r);
     const rulesetCell = r.has_ruleset
-      ? (r.is_active ? `<span class="pill ok">active</span>` : `<span class="pill bad">${esc(r.enforcement || "inactive")}</span>`)
-      : `<span class="pill bad">missing</span>`;
-    const tagCell = boolPill(r.has_tag_ruleset, "protected", "none");
-    const secCell = `${boolPill(r.secret_scanning, "secret", "no secret")}${boolPill(r.push_protection, "push-prot", "no push-prot")}${boolPill(r.dependabot_alerts, "dep-alert", "no dep-alert")}`;
-    const fileCell = `${boolPill(r.has_codeowners, "CODEOWNERS", "no CODEOWNERS")}${boolPill(r.has_security_md, "SECURITY", "no SECURITY")}`;
-    const hygCell = `${boolPill(r.delete_branch_on_merge, "auto-del", "keep-branch")}${r.stale_branch_count ? `<span class="pill warn">${r.stale_branch_count} stale</span>` : `<span class="pill ok">0 stale</span>`}`;
+      ? (r.is_active
+          ? `<span class="pill ok clickable" data-idx="${idx}" data-tag="no-ruleset" data-label="active" data-passing="1" title="Default branch ruleset is active. Click for details.">active</span>`
+          : `<span class="pill bad clickable" data-idx="${idx}" data-tag="inactive-ruleset" data-label="${esc(r.enforcement || "inactive")}" data-passing="0" title="Click for details and remediation.">${esc(r.enforcement || "inactive")}</span>`)
+      : `<span class="pill bad clickable" data-idx="${idx}" data-tag="no-ruleset" data-label="missing" data-passing="0" title="Click for details and remediation.">missing</span>`;
+    const tagCell = statusPill(idx, r.has_tag_ruleset, "protected", "none", "no-tag-ruleset");
+    const secCell = `${statusPill(idx, r.secret_scanning, "secret", "no secret", "no-secret-scanning")}${statusPill(idx, r.push_protection, "push-prot", "no push-prot", "no-push-protection")}${statusPill(idx, r.dependabot_alerts, "dep-alert", "no dep-alert", "no-dependabot-alerts")}`;
+    const fileCell = `${statusPill(idx, r.has_codeowners, "CODEOWNERS", "no CODEOWNERS", "no-codeowners")}${statusPill(idx, r.has_security_md, "SECURITY", "no SECURITY", "no-security-md")}`;
+    const stalePill = r.stale_branch_count
+      ? `<span class="pill warn clickable" data-idx="${idx}" data-tag="stale-branches" data-label="${r.stale_branch_count} stale" data-passing="0" title="Click for details and remediation.">${r.stale_branch_count} stale</span>`
+      : `<span class="pill ok clickable" data-idx="${idx}" data-tag="stale-branches" data-label="0 stale" data-passing="1" title="No stale branches. Click for details.">0 stale</span>`;
+    const hygCell = `${statusPill(idx, r.delete_branch_on_merge, "auto-del", "keep-branch", "no-delete-on-merge")}${stalePill}`;
     const issueCell = r.issues.length
       ? r.issues.map(([key, sev, txt]) => {
           const tip = TAG_DOCS[key] ? `${TAG_DOCS[key].meaning} Click for impact and remediation.` : "Click for details.";
-          return `<span class="pill ${sev} clickable" data-idx="${REPOS.indexOf(r)}" data-tag="${esc(key)}" data-label="${esc(txt)}" title="${esc(tip)}">${esc(txt)}</span>`;
+          return `<span class="pill ${sev} clickable" data-idx="${idx}" data-tag="${esc(key)}" data-label="${esc(txt)}" data-passing="0" title="${esc(tip)}">${esc(txt)}</span>`;
         }).join("")
       : `<span class="pill ok">No issues</span>`;
     return `<tr>
@@ -1954,7 +1964,7 @@ function render() {
     </tr>`;
   }).join("");
   document.querySelectorAll("#tbody .pill.clickable").forEach(el => {
-    el.onclick = () => openDrawer(Number(el.dataset.idx), el.dataset.tag, el.dataset.label);
+    el.onclick = () => openDrawer(Number(el.dataset.idx), el.dataset.tag, el.dataset.label, el.dataset.passing === "1");
   });
 }
 document.getElementById("search").oninput = render;
