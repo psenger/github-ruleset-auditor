@@ -802,6 +802,7 @@ class TestCoreCoverage:
         assert res["stale_branch_count"] == 0
 
     @patch.object(GitHubRulesetAuditor, "check_actions_workflow_permissions", return_value={"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False, "error": None})
+    @patch.object(GitHubRulesetAuditor, "check_ci_status_check_parity", return_value={"has_workflows": False, "observed_check_runs": [], "unrequired_ci_jobs": [], "missing_ci_contexts": [], "mismatched_integration_ids": [], "error": None})
     @patch.object(GitHubRulesetAuditor, "check_dependabot_alerts", return_value={"dependabot_alerts": True, "error": None})
     @patch.object(GitHubRulesetAuditor, "check_security_and_analysis", return_value={"secret_scanning": True, "secret_scanning_push_protection": True, "dependabot_security_updates": False, "error": None})
     @patch.object(GitHubRulesetAuditor, "check_security_md", return_value={"has_security_md": True, "security_md_path": "SECURITY.md", "error": None})
@@ -820,7 +821,7 @@ class TestCoreCoverage:
     def test_process_repos_all_branches_and_summary(
         self, mock_user, mock_repos, mock_ruleset, mock_legacy, mock_co,
         mock_dom, mock_stale, mock_prompt_co, mock_create, mock_enable_dom,
-        _m_tag_check, _m_tag_create, _m_sec_md, _m_sec_analysis, _m_dep_alerts, _m_actions,
+        _m_tag_check, _m_tag_create, _m_sec_md, _m_sec_analysis, _m_dep_alerts, _m_ci_parity, _m_actions,
     ):
         mock_user.return_value = {"login": "me", "id": 1}
         mock_repos.return_value = [
@@ -899,6 +900,7 @@ class TestCoreCoverage:
         assert manifest[0]["delete_branch_on_merge"] is True
         auditor.print_summary()
 
+    @patch.object(GitHubRulesetAuditor, "check_ci_status_check_parity", return_value={"has_workflows": False, "observed_check_runs": [], "unrequired_ci_jobs": [], "missing_ci_contexts": [], "mismatched_integration_ids": [], "error": None})
     @patch.object(GitHubRulesetAuditor, "check_actions_workflow_permissions", return_value={"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False, "error": None})
     @patch.object(GitHubRulesetAuditor, "check_dependabot_alerts", return_value={"dependabot_alerts": False, "error": None})
     @patch.object(GitHubRulesetAuditor, "check_security_and_analysis", return_value={"secret_scanning": None, "secret_scanning_push_protection": None, "dependabot_security_updates": None, "error": None})
@@ -914,7 +916,7 @@ class TestCoreCoverage:
     @patch.object(GitHubRulesetAuditor, "get_authenticated_user")
     def test_process_repos_dry_run_modes(
         self, mock_user, mock_repos, mock_ruleset, mock_legacy, mock_co, mock_dom, mock_stale, _mock_create,
-        _m_tag_check, _m_sec_md, _m_sec_analysis, _m_dep_alerts, _m_actions,
+        _m_tag_check, _m_sec_md, _m_sec_analysis, _m_dep_alerts, _m_actions, _m_ci_parity,
     ):
         mock_user.return_value = {"login": "me", "id": 1}
         mock_repos.return_value = [{"name": "r1", "full_name": "me/r1", "default_branch": "main", "html_url": "u1"}]
@@ -1359,6 +1361,7 @@ class TestRequiredStatusChecksAudit:
              patch.object(auditor, "check_actions_workflow_permissions", return_value={}), \
              patch.object(auditor, "check_delete_branch_on_merge", return_value={"delete_branch_on_merge": True}), \
              patch.object(auditor, "check_stale_branches", return_value={"stale_branch_count": 0, "stale_branches": []}), \
+             patch.object(auditor, "check_ci_status_check_parity", return_value={"has_workflows": False, "observed_check_runs": [], "unrequired_ci_jobs": [], "missing_ci_contexts": [], "mismatched_integration_ids": [], "error": None}), \
              patch.object(auditor, "create_default_ruleset", return_value={"success": True}):
             manifest = auditor.process_repos(
                 username="octocat",
@@ -1399,3 +1402,214 @@ class TestRequiredStatusChecksAudit:
         assert "required_status_checks: test" in out
         assert "strict_required_status_checks_policy: disabled" in out
         assert "Unpinned status checks (no integration_id): test" in out
+
+
+class TestCIWorkflowParityAudit:
+    @patch("requests.get")
+    def test_check_ci_parity_no_workflows_dir(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_get.return_value = Mock(status_code=404)
+        res = auditor.check_ci_status_check_parity("o", "r", "main", [])
+        assert res["has_workflows"] is False
+        assert res["unrequired_ci_jobs"] == []
+        assert res["missing_ci_contexts"] == []
+        assert res["mismatched_integration_ids"] == []
+        assert res["error"] is None
+
+    @patch("requests.get")
+    def test_check_ci_parity_workflows_error_and_non_yaml(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_get.return_value = Mock(status_code=500, text="boom")
+        res = auditor.check_ci_status_check_parity("o", "r", "main", [])
+        assert res["has_workflows"] is None
+        assert "500" in res["error"]
+
+        non_yaml = Mock(status_code=200)
+        non_yaml.json.return_value = [{"name": "README.md"}]
+        mock_get.return_value = non_yaml
+        res2 = auditor.check_ci_status_check_parity("o", "r", "main", [])
+        assert res2["has_workflows"] is False
+
+    @patch("requests.get")
+    def test_check_ci_parity_check_runs_error(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        wf_ok = Mock(status_code=200)
+        wf_ok.json.return_value = [{"name": "ci.yml"}]
+        mock_get.side_effect = [wf_ok, Mock(status_code=403, text="forbidden")]
+        res = auditor.check_ci_status_check_parity("o", "r", "main", [])
+        assert res["has_workflows"] is True
+        assert "403" in res["error"]
+
+    @patch("requests.get")
+    def test_check_ci_parity_detects_gaps_and_mismatches(self, mock_get):
+        auditor = GitHubRulesetAuditor("tok")
+        wf_ok = Mock(status_code=200)
+        wf_ok.json.return_value = [{"name": "ci.yml"}]
+        runs_ok = Mock(status_code=200)
+        runs_ok.json.return_value = {
+            "check_runs": [
+                {"name": "audit", "app": {"id": 15368}},
+                {"name": "test", "app": {"id": 15368}},
+                {"name": "docker", "app": {"id": 15368}},
+                {"name": "audit", "app": {"id": 15368}},
+                {"name": "", "app": {"id": 15368}},
+                "invalid",
+            ]
+        }
+        mock_get.side_effect = [wf_ok, runs_ok]
+        res = auditor.check_ci_status_check_parity(
+            "o",
+            "r",
+            "main",
+            required_status_checks=[
+                {"context": "audit", "integration_id": 15368},
+                {"context": "test", "integration_id": None},
+                {"context": "legacy-job", "integration_id": 15368},
+            ],
+        )
+        assert res["has_workflows"] is True
+        assert res["unrequired_ci_jobs"] == ["docker"]
+        assert res["missing_ci_contexts"] == ["legacy-job"]
+        assert res["mismatched_integration_ids"] == [
+            {"context": "test", "expected_integration_id": 15368, "actual_integration_id": None}
+        ]
+
+    def test_process_repos_and_main_report_ci_parity(self, capsys):
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user = {"login": "octocat"}
+        auditor.authenticated_user_id = 1
+        repos = [
+            {"name": "r1", "full_name": "octocat/r1", "default_branch": "main", "html_url": "u1"},
+            {"name": "r2", "full_name": "octocat/r2", "default_branch": "main", "html_url": "u2"},
+        ]
+        with patch.object(auditor, "get_authenticated_user"), \
+             patch.object(auditor, "get_repos", return_value=repos), \
+             patch.object(auditor, "check_default_branch_ruleset", return_value={
+                 "has_ruleset": True, "ruleset_name": "main-rules", "enforcement": "active",
+                 "is_active": True, "missing_rules": [], "is_fully_protected": True,
+                 "has_required_status_checks": True, "strict_required_status_checks_policy": True,
+                 "required_status_checks": [{"context": "audit", "integration_id": 15368}],
+                 "unpinned_status_checks": [], "bypass_actors": [],
+             }), \
+             patch.object(auditor, "check_ci_status_check_parity", side_effect=[
+                 {
+                     "has_workflows": True,
+                     "observed_check_runs": [{"context": "audit", "integration_id": 15368}],
+                     "unrequired_ci_jobs": ["docker"],
+                     "missing_ci_contexts": ["old-check"],
+                     "mismatched_integration_ids": [
+                         {"context": "audit", "expected_integration_id": 15368, "actual_integration_id": 999}
+                     ],
+                     "error": None,
+                 },
+                 {
+                     "has_workflows": True,
+                     "observed_check_runs": [{"context": "audit", "integration_id": 15368}],
+                     "unrequired_ci_jobs": [],
+                     "missing_ci_contexts": [],
+                     "mismatched_integration_ids": [],
+                     "error": None,
+                 },
+             ]), \
+             patch.object(auditor, "check_tag_protection_ruleset", return_value={"has_tag_ruleset": False}), \
+             patch.object(auditor, "get_legacy_branch_protection", return_value={"has_legacy_protection": False}), \
+             patch.object(auditor, "check_codeowners", return_value={"has_codeowners": False, "codeowners_errors": []}), \
+             patch.object(auditor, "check_security_md", return_value={"has_security_md": False}), \
+             patch.object(auditor, "check_security_and_analysis", return_value={}), \
+             patch.object(auditor, "check_dependabot_alerts", return_value={}), \
+             patch.object(auditor, "check_actions_workflow_permissions", return_value={}), \
+             patch.object(auditor, "check_delete_branch_on_merge", return_value={"delete_branch_on_merge": True}), \
+             patch.object(auditor, "check_stale_branches", return_value={"stale_branch_count": 0, "stale_branches": []}):
+            auditor.process_repos(username="octocat")
+
+        out = capsys.readouterr().out
+        assert "CI jobs not required in ruleset: docker" in out
+        assert "Required checks not observed on main: old-check" in out
+        assert "Integration ID mismatch: audit (expected 15368, got 999)" in out
+        assert "CI parity: all observed checks required and matched" in out
+
+        repo_resp = Mock(status_code=200)
+        repo_resp.json.return_value = {"default_branch": "main", "delete_branch_on_merge": True}
+        with patch("sys.argv", ["prog", "-u", "octocat", "-r", "my-repo", "-t", "tok"]), \
+             patch.object(GitHubRulesetAuditor, "get_authenticated_user"), \
+             patch("requests.get", return_value=repo_resp), \
+             patch.object(GitHubRulesetAuditor, "check_default_branch_ruleset", return_value={
+                 "has_ruleset": True, "ruleset_name": "main-rules", "enforcement": "active",
+                 "is_active": True, "missing_rules": [], "is_fully_protected": True,
+                 "has_required_status_checks": True, "strict_required_status_checks_policy": True,
+                 "required_status_checks": [{"context": "audit", "integration_id": 15368}],
+                 "unpinned_status_checks": [],
+             }), \
+             patch.object(GitHubRulesetAuditor, "check_ci_status_check_parity", return_value={
+                 "has_workflows": True,
+                 "observed_check_runs": [{"context": "audit", "integration_id": 15368}],
+                 "unrequired_ci_jobs": ["test"],
+                 "missing_ci_contexts": ["gone"],
+                 "mismatched_integration_ids": [
+                     {"context": "audit", "expected_integration_id": 15368, "actual_integration_id": None}
+                 ],
+                 "error": None,
+             }), \
+             patch.object(GitHubRulesetAuditor, "get_legacy_branch_protection", return_value={"has_legacy_protection": False}), \
+             patch.object(GitHubRulesetAuditor, "check_codeowners", return_value={"has_codeowners": False, "codeowners_errors": []}), \
+             patch.object(GitHubRulesetAuditor, "check_stale_branches", return_value={"stale_branch_count": 0, "stale_branches": []}):
+            from github_ruleset_auditor import main
+            main()
+
+        out2 = capsys.readouterr().out
+        assert "CI jobs not required in ruleset: test" in out2
+        assert "Required checks not observed on main: gone" in out2
+        assert "Integration ID mismatch: audit (expected 15368, got None)" in out2
+
+    def test_save_manifest_includes_ci_parity_fields(self, tmp_path):
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user = {"login": "octocat"}
+        auditor.authenticated_user_id = 1
+        auditor.manifest = [
+            {
+                "repo_name": "app",
+                "full_name": "octocat/app",
+                "default_branch": "main",
+                "html_url": "https://github.com/octocat/app",
+                "has_ruleset": True,
+                "ruleset_name": "default-branch-protection",
+                "enforcement": "active",
+                "is_active": True,
+                "missing_rules": [],
+                "has_required_status_checks": True,
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": "audit", "integration_id": 15368}],
+                "unpinned_status_checks": [],
+                "has_workflows": True,
+                "unrequired_ci_jobs": ["docker"],
+                "missing_ci_contexts": ["old"],
+                "mismatched_integration_ids": [
+                    {"context": "audit", "expected_integration_id": 15368, "actual_integration_id": None}
+                ],
+                "has_legacy_protection": False,
+                "has_codeowners": True,
+                "codeowners_path": ".github/CODEOWNERS",
+                "codeowners_errors": [],
+                "has_security_md": True,
+                "security_md_path": "SECURITY.md",
+                "has_tag_ruleset": False,
+                "secret_scanning": True,
+                "secret_scanning_push_protection": True,
+                "dependabot_security_updates": True,
+                "dependabot_alerts": True,
+                "default_workflow_permissions": "read",
+                "can_approve_pull_request_reviews": False,
+                "delete_branch_on_merge": True,
+                "stale_branch_count": 0,
+                "stale_branches": [],
+                "action_taken": None,
+                "error": None,
+            }
+        ]
+        _, csv_path = auditor.save_manifest(str(tmp_path))
+        with open(csv_path) as f:
+            rows = list(csv.DictReader(f))
+        assert rows[0]["has_workflows"] == "True"
+        assert rows[0]["unrequired_ci_jobs"] == "docker"
+        assert rows[0]["missing_ci_contexts"] == "old"
+        assert rows[0]["mismatched_integration_ids"] == "audit"
