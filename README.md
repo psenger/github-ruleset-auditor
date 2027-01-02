@@ -28,8 +28,10 @@ you apply modern GitHub Rulesets (plus optional tag protection and
 - **Ruleset & branch protection auditing:** Checks default-branch rulesets
   (including org-level inherited rulesets via `includes_parents=true`), verifies
   `enforcement == "active"` and required rule completeness (`deletion`,
-  `non_fast_forward`, `pull_request`), detects legacy branch protection, and
-  checks tag protection rulesets.
+  `non_fast_forward`, `pull_request`), audits `required_status_checks`
+  (presence, `strict_required_status_checks_policy`, contexts, and unpinned
+  `integration_id` entries), detects legacy branch protection, and checks tag
+  protection rulesets.
 - **Branch lifecycle hygiene:** Reports `delete_branch_on_merge` status (with
   opt-in `--enable-delete-branch-on-merge`) and flags stale non-default branches
   older than `--stale-branch-days` (report-only; never auto-deletes).
@@ -124,6 +126,8 @@ Enforcement & remediation:
   --require-signatures              Require signed commits in created rulesets
   --require-linear-history          Require linear commit history in created rulesets
   --required-status-check CONTEXT   Required CI check context (repeatable)
+  --required-status-check-integration-id ID
+                                    Pin required checks to an integration ID (e.g., 15368 for github-actions)
   --no-strict-status-checks         Disable strict status check policy
   --require-last-push-approval      Require approval of the most recent push
   --require-thread-resolution       Require review thread resolution before merge
@@ -153,6 +157,7 @@ github-ruleset-auditor -u octocat -r my-repo --apply \
   --require-signatures \
   --require-linear-history \
   --required-status-check "test (3.12)" \
+  --required-status-check-integration-id 15368 \
   --require-last-push-approval \
   --require-thread-resolution
 

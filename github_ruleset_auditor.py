@@ -59,6 +59,7 @@ except PackageNotFoundError:
 
 class GitHubRulesetAuditor:
     REQUIRED_RULE_TYPES = ("deletion", "non_fast_forward", "pull_request")
+    GITHUB_ACTIONS_INTEGRATION_ID = 15368
     CODEOWNERS_PATHS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
     SECURITY_MD_PATHS = (".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md")
 
@@ -590,6 +591,42 @@ class GitHubRulesetAuditor:
         else:
             return {"error": f"{response.status_code}: {response.text}"}
 
+    @staticmethod
+    def _parse_required_status_checks(rules: list) -> dict:
+        """Extract required_status_checks audit details from a ruleset's rules list."""
+        for rule in rules:
+            if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+                params = rule.get("parameters") or {}
+                raw_checks = params.get("required_status_checks") or []
+                checks = []
+                unpinned = []
+                for entry in raw_checks:
+                    if not isinstance(entry, dict):
+                        continue
+                    context = entry.get("context")
+                    if not context:
+                        continue
+                    integration_id = entry.get("integration_id")
+                    checks.append({
+                        "context": context,
+                        "integration_id": integration_id,
+                    })
+                    if integration_id is None:
+                        unpinned.append(context)
+                strict = params.get("strict_required_status_checks_policy")
+                return {
+                    "has_required_status_checks": bool(checks),
+                    "strict_required_status_checks_policy": strict if isinstance(strict, bool) else None,
+                    "required_status_checks": checks,
+                    "unpinned_status_checks": unpinned,
+                }
+        return {
+            "has_required_status_checks": False,
+            "strict_required_status_checks_policy": None,
+            "required_status_checks": [],
+            "unpinned_status_checks": [],
+        }
+
     def check_default_branch_ruleset(self, owner: str, repo: str, default_branch: str) -> dict:
         """Check if a ruleset protecting the default branch exists."""
         rulesets = self.get_repo_rulesets(owner, repo)
@@ -620,6 +657,7 @@ class GitHubRulesetAuditor:
                 rule_types = {r.get("type") for r in rules if isinstance(r, dict)}
                 missing_rules = sorted(r for r in self.REQUIRED_RULE_TYPES if r not in rule_types)
                 is_active = enforcement == "active"
+                status_checks = self._parse_required_status_checks(rules)
                 return {
                     "has_ruleset": True,
                     "ruleset_id": details.get("id"),
@@ -630,6 +668,7 @@ class GitHubRulesetAuditor:
                     "is_fully_protected": is_active and not missing_rules,
                     "rules": rules,
                     "bypass_actors": details.get("bypass_actors", []),
+                    **status_checks,
                 }
 
         return {"has_ruleset": False}
@@ -718,6 +757,7 @@ class GitHubRulesetAuditor:
         require_linear_history: bool = False,
         required_status_checks: Optional[list] = None,
         strict_status_checks: bool = True,
+        required_status_check_integration_id: Optional[int] = None,
         require_last_push_approval: bool = False,
         required_review_thread_resolution: bool = False,
     ) -> dict:
@@ -747,11 +787,17 @@ class GitHubRulesetAuditor:
         if require_linear_history:
             rules.append({"type": "required_linear_history"})
         if required_status_checks:
+            check_entries = []
+            for ctx in required_status_checks:
+                entry = {"context": ctx}
+                if required_status_check_integration_id is not None:
+                    entry["integration_id"] = required_status_check_integration_id
+                check_entries.append(entry)
             rules.append({
                 "type": "required_status_checks",
                 "parameters": {
                     "strict_required_status_checks_policy": strict_status_checks,
-                    "required_status_checks": [{"context": ctx} for ctx in required_status_checks],
+                    "required_status_checks": check_entries,
                 },
             })
 
@@ -787,6 +833,7 @@ class GitHubRulesetAuditor:
                       require_linear_history: bool = False,
                       required_status_checks: Optional[list] = None,
                       strict_status_checks: bool = True,
+                      required_status_check_integration_id: Optional[int] = None,
                       require_last_push_approval: bool = False,
                       required_review_thread_resolution: bool = False,
                       protect_tags: bool = False,
@@ -872,6 +919,10 @@ class GitHubRulesetAuditor:
                 "is_active": ruleset_status.get("is_active"),
                 "missing_rules": ruleset_status.get("missing_rules", []),
                 "is_fully_protected": ruleset_status.get("is_fully_protected", False),
+                "has_required_status_checks": ruleset_status.get("has_required_status_checks"),
+                "strict_required_status_checks_policy": ruleset_status.get("strict_required_status_checks_policy"),
+                "required_status_checks": ruleset_status.get("required_status_checks", []),
+                "unpinned_status_checks": ruleset_status.get("unpinned_status_checks", []),
                 "has_legacy_protection": legacy_status.get("has_legacy_protection"),
                 "has_codeowners": codeowners_status.get("has_codeowners"),
                 "codeowners_path": codeowners_status.get("codeowners_path"),
@@ -913,6 +964,7 @@ class GitHubRulesetAuditor:
                         require_linear_history=require_linear_history,
                         required_status_checks=required_status_checks,
                         strict_status_checks=strict_status_checks,
+                        required_status_check_integration_id=required_status_check_integration_id,
                         require_last_push_approval=require_last_push_approval,
                         required_review_thread_resolution=required_review_thread_resolution,
                     )
@@ -924,6 +976,19 @@ class GitHubRulesetAuditor:
                         manifest_entry["is_active"] = True
                         manifest_entry["missing_rules"] = []
                         manifest_entry["is_fully_protected"] = True
+                        if required_status_checks:
+                            manifest_entry["has_required_status_checks"] = True
+                            manifest_entry["strict_required_status_checks_policy"] = strict_status_checks
+                            manifest_entry["required_status_checks"] = [
+                                {
+                                    "context": ctx,
+                                    "integration_id": required_status_check_integration_id,
+                                }
+                                for ctx in required_status_checks
+                            ]
+                            manifest_entry["unpinned_status_checks"] = (
+                                [] if required_status_check_integration_id is not None else list(required_status_checks)
+                            )
                     else:
                         print(f"    ✗ Failed: {result.get('error')}")
                         manifest_entry["action_taken"] = "creation_failed"
@@ -940,6 +1005,18 @@ class GitHubRulesetAuditor:
                     if missing:
                         details.append(f"missing={', '.join(missing)}")
                     print(f"    ⚠ Incomplete ruleset: {ruleset_status.get('ruleset_name')} ({'; '.join(details)})")
+
+                if not ruleset_status.get("has_required_status_checks"):
+                    print("    ⚠ required_status_checks: missing or empty")
+                else:
+                    checks = ruleset_status.get("required_status_checks", [])
+                    contexts = ", ".join(c["context"] for c in checks)
+                    print(f"    ✓ required_status_checks: {contexts}")
+                    if ruleset_status.get("strict_required_status_checks_policy") is False:
+                        print("    ⚠ strict_required_status_checks_policy: disabled")
+                    unpinned = ruleset_status.get("unpinned_status_checks", [])
+                    if unpinned:
+                        print(f"    ⚠ Unpinned status checks (no integration_id): {', '.join(unpinned)}")
             elif ruleset_status.get("error"):
                 print(f"    ⚠ Error: {ruleset_status.get('error')}")
             elif legacy_status.get("has_legacy_protection"):
@@ -1006,6 +1083,8 @@ class GitHubRulesetAuditor:
         has_ruleset = sum(1 for r in self.manifest if r["has_ruleset"])
         no_ruleset = sum(1 for r in self.manifest if r["has_ruleset"] is False)
         errors = sum(1 for r in self.manifest if r["has_ruleset"] is None)
+        with_status_checks = sum(1 for r in self.manifest if r.get("has_required_status_checks") is True)
+        without_status_checks = sum(1 for r in self.manifest if r.get("has_required_status_checks") is False)
         delete_on_merge_enabled = sum(1 for r in self.manifest if r.get("delete_branch_on_merge") is True)
         delete_on_merge_disabled = sum(1 for r in self.manifest if r.get("delete_branch_on_merge") is False)
         total_stale_branches = sum(r.get("stale_branch_count") or 0 for r in self.manifest)
@@ -1019,6 +1098,8 @@ class GitHubRulesetAuditor:
                 "total_repos": len(self.manifest),
                 "with_ruleset": has_ruleset,
                 "without_ruleset": no_ruleset,
+                "with_required_status_checks": with_status_checks,
+                "without_required_status_checks": without_status_checks,
                 "delete_branch_on_merge_enabled": delete_on_merge_enabled,
                 "delete_branch_on_merge_disabled": delete_on_merge_disabled,
                 "total_stale_branches": total_stale_branches,
@@ -1032,7 +1113,9 @@ class GitHubRulesetAuditor:
             writer.writerow([
                 "repo_name", "full_name", "default_branch", "html_url",
                 "has_ruleset", "ruleset_name", "enforcement", "is_active",
-                "missing_rules", "has_legacy_protection", "has_codeowners",
+                "missing_rules", "has_required_status_checks", "strict_status_checks",
+                "required_status_check_contexts", "unpinned_status_checks",
+                "has_legacy_protection", "has_codeowners",
                 "codeowners_path", "codeowners_errors_count",
                 "has_security_md", "security_md_path", "has_tag_ruleset",
                 "secret_scanning", "secret_scanning_push_protection",
@@ -1054,6 +1137,10 @@ class GitHubRulesetAuditor:
                     entry["enforcement"],
                     entry.get("is_active"),
                     ";".join(entry.get("missing_rules", [])),
+                    entry.get("has_required_status_checks"),
+                    entry.get("strict_required_status_checks_policy"),
+                    ";".join(c["context"] for c in entry.get("required_status_checks", [])),
+                    ";".join(entry.get("unpinned_status_checks", [])),
                     entry.get("has_legacy_protection"),
                     entry.get("has_codeowners"),
                     entry.get("codeowners_path"),
@@ -1228,6 +1315,8 @@ def main():
                         help="Required status check context name for created rulesets (repeatable)")
     parser.add_argument("--no-strict-status-checks", action="store_true",
                         help="Disable strict_required_status_checks_policy when status checks are required")
+    parser.add_argument("--required-status-check-integration-id", type=int, default=None, metavar="ID",
+                        help="Pin required status checks to a GitHub App integration ID (e.g., 15368 for github-actions)")
     parser.add_argument("--require-last-push-approval", action="store_true",
                         help="Require approval of the most recent push in created rulesets")
     parser.add_argument("--require-thread-resolution", action="store_true",
@@ -1311,6 +1400,17 @@ def main():
                 if missing:
                     details.append(f"missing={', '.join(missing)}")
                 print(f"Status: Incomplete ruleset '{status.get('ruleset_name')}' ({'; '.join(details)})")
+
+            if not status.get("has_required_status_checks"):
+                print("required_status_checks: missing or empty")
+            else:
+                checks = status.get("required_status_checks", [])
+                print(f"required_status_checks: {', '.join(c['context'] for c in checks)}")
+                if status.get("strict_required_status_checks_policy") is False:
+                    print("strict_required_status_checks_policy: disabled")
+                unpinned = status.get("unpinned_status_checks", [])
+                if unpinned:
+                    print(f"Unpinned status checks (no integration_id): {', '.join(unpinned)}")
         elif legacy.get("has_legacy_protection"):
             print("Status: No ruleset (has legacy branch protection)")
         else:
@@ -1401,6 +1501,7 @@ def main():
                     require_linear_history=args.require_linear_history,
                     required_status_checks=args.required_status_check or None,
                     strict_status_checks=not args.no_strict_status_checks,
+                    required_status_check_integration_id=args.required_status_check_integration_id,
                     require_last_push_approval=args.require_last_push_approval,
                     required_review_thread_resolution=args.require_thread_resolution,
                 )
@@ -1427,6 +1528,7 @@ def main():
         require_linear_history=args.require_linear_history,
         required_status_checks=args.required_status_check or None,
         strict_status_checks=not args.no_strict_status_checks,
+        required_status_check_integration_id=args.required_status_check_integration_id,
         require_last_push_approval=args.require_last_push_approval,
         required_review_thread_resolution=args.require_thread_resolution,
         protect_tags=args.protect_tags,
