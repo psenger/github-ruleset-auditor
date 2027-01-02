@@ -1932,17 +1932,32 @@ document.getElementById("drawer-copy").onclick = () => {
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
 const filterDefs = [
   ["all", "All"], ["no-ruleset", "No ruleset"], ["inactive-ruleset", "Inactive ruleset"],
-  ["no-secret-scanning", "Secret scan off"], ["no-codeowners", "No CODEOWNERS"],
-  ["no-security-md", "No SECURITY.md"], ["no-tag-ruleset", "No tag ruleset"],
-  ["ci-gaps", "CI gaps"], ["stale-branches", "Stale branches"], ["clean", "Clean"],
+  ["missing-rules", "Missing rules"], ["no-secret-scanning", "Secret scan off"],
+  ["no-push-protection", "Push prot off"], ["no-dependabot-alerts", "Dep alerts off"],
+  ["no-dependabot-updates", "Dep updates off"], ["no-codeowners", "No CODEOWNERS"],
+  ["codeowners-error", "CODEOWNERS error"], ["no-security-md", "No SECURITY.md"],
+  ["no-tag-ruleset", "No tag ruleset"], ["ci-gaps", "CI gaps"],
+  ["no-delete-on-merge", "Auto-delete branch off"], ["stale-branches", "Stale branches"],
+  ["error", "Audit error"], ["clean", "Clean"],
 ];
 let activeFilter = "all";
+function filterCount(key) {
+  if (key === "all") return REPOS.length;
+  if (key === "clean") return REPOS.filter(r => r.issues.length === 0).length;
+  return REPOS.filter(r => r.issues.some(([k]) => k === key)).length;
+}
 function renderFilters() {
-  document.getElementById("filters").innerHTML = filterDefs.map(([k, label]) =>
-    `<button class="fbtn ${k === activeFilter ? "active" : ""}" data-k="${k}">${label}</button>`
-  ).join("");
+  document.getElementById("filters").innerHTML = filterDefs
+    .filter(([k]) => k === "all" || k === "clean" || k === activeFilter || filterCount(k) > 0)
+    .map(([k, label]) =>
+      `<button class="fbtn ${k === activeFilter ? "active" : ""}" data-k="${k}">${esc(label)} (${filterCount(k)})</button>`
+    ).join("");
   document.querySelectorAll(".fbtn").forEach(btn => {
-    btn.onclick = () => { activeFilter = btn.dataset.k; renderFilters(); render(); };
+    btn.onclick = () => {
+      activeFilter = (activeFilter === btn.dataset.k && btn.dataset.k !== "all") ? "all" : btn.dataset.k;
+      renderFilters();
+      render();
+    };
   });
 }
 function statusPill(idx, val, okText, badText, tagKey) {
