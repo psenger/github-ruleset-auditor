@@ -165,9 +165,9 @@ open {html_url}/security/policy
 ```bash
 export GITHUB_TOKEN=$(gh auth token)
 # Full scan (dry-run)
-github-ruleset-auditor -u {owner} --protect-tags --tag-pattern "v*" --dry-run
+github-ruleset-auditor -u {owner} --protect-tags --tag-pattern "{tag_pattern}" --dry-run
 # Single repo via API
-gh api -X POST repos/{full_name}/rulesets --input - <<< '{"name":"release-tag-protection","target":"tag","enforcement":"active","conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}'
+gh api -X POST repos/{full_name}/rulesets --input - <<< '{"name":"release-tag-protection","target":"tag","enforcement":"active","conditions":{"ref_name":{"include":["refs/tags/{tag_pattern}"],"exclude":[]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}'
 ```
 
 ### `ci-gaps` - CI check gap
@@ -180,7 +180,7 @@ gh api -X POST repos/{full_name}/rulesets --input - <<< '{"name":"release-tag-pr
 ```bash
 gh api repos/{full_name}/commits/{default_branch}/check-runs --jq '.check_runs[].name'
 # When creating a new ruleset:
-github-ruleset-auditor -u {owner} -r {repo} --apply --required-status-check "CHECK_NAME" --required-status-check-integration-id 15368 --dry-run
+github-ruleset-auditor -u {owner} -r {repo} --apply --required-status-check "{check_name}" --required-status-check-integration-id 15368 --dry-run
 ```
 
 ### `no-delete-on-merge` - Auto-delete branch off

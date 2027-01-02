@@ -1717,6 +1717,8 @@ class TestHtmlReport:
         assert "Tag &amp; Remediation Guide" in html_out
         assert "const TAG_DOCS =" in html_out
         assert "openDrawer(" in html_out
+        assert "drawer-fields" in html_out
+        assert "FIELD_LABELS" in html_out
         assert "drawer-copy" in html_out
 
     def test_write_html_report_creates_file(self, tmp_path):

@@ -1516,9 +1516,9 @@ ISSUE_TAG_DOCS = {
         "cmd": (
             "export GITHUB_TOKEN=$(gh auth token)\n"
             "# Full scan (dry-run)\n"
-            "github-ruleset-auditor -u {owner} --protect-tags --tag-pattern \"v*\" --dry-run\n"
+            "github-ruleset-auditor -u {owner} --protect-tags --tag-pattern \"{tag_pattern}\" --dry-run\n"
             "# Single repo via API\n"
-            "gh api -X POST repos/{full_name}/rulesets --input - <<< '{\"name\":\"release-tag-protection\",\"target\":\"tag\",\"enforcement\":\"active\",\"conditions\":{\"ref_name\":{\"include\":[\"refs/tags/v*\"],\"exclude\":[]}},\"rules\":[{\"type\":\"deletion\"},{\"type\":\"non_fast_forward\"}]}'"
+            "gh api -X POST repos/{full_name}/rulesets --input - <<< '{\"name\":\"release-tag-protection\",\"target\":\"tag\",\"enforcement\":\"active\",\"conditions\":{\"ref_name\":{\"include\":[\"refs/tags/{tag_pattern}\"],\"exclude\":[]}},\"rules\":[{\"type\":\"deletion\"},{\"type\":\"non_fast_forward\"}]}'"
         ),
     },
     "ci-gaps": {
@@ -1533,7 +1533,7 @@ ISSUE_TAG_DOCS = {
         "cmd": (
             "gh api repos/{full_name}/commits/{default_branch}/check-runs --jq '.check_runs[].name'\n"
             "# When creating a new ruleset:\n"
-            "github-ruleset-auditor -u {owner} -r {repo} --apply --required-status-check \"CHECK_NAME\" --required-status-check-integration-id 15368 --dry-run"
+            "github-ruleset-auditor -u {owner} -r {repo} --apply --required-status-check \"{check_name}\" --required-status-check-integration-id 15368 --dry-run"
         ),
     },
     "no-delete-on-merge": {
@@ -1717,6 +1717,9 @@ def render_html_report(manifest_data: dict, source_label: str = "") -> str:
   .drawer h3 { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
   .drawer p { margin: 0; font-size: 13px; color: var(--text); }
   .drawer pre { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 8px 0 0; }
+  .drawer-fields { display: grid; gap: 8px; margin-top: 10px; }
+  .drawer-field { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+  .drawer-field input { background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .drawer-close { background: var(--chip-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
   .copy-btn { margin-top: 8px; background: var(--info-bg); color: var(--info); border: 1px solid rgba(88,166,255,0.4); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
 </style>
@@ -1773,20 +1776,40 @@ def render_html_report(manifest_data: dict, source_label: str = "") -> str:
   <p id="drawer-impact"></p>
   <h3>How to remediate</h3>
   <p id="drawer-remediation"></p>
+  <div class="drawer-fields" id="drawer-fields"></div>
   <pre class="mono" id="drawer-cmd"></pre>
   <button class="copy-btn" id="drawer-copy" type="button">Copy command</button>
 </aside>
 <script>
 const TAG_DOCS = __TAG_DOCS_JSON__;
+const FIELD_LABELS = {
+  full_name: "Repo (owner/name)",
+  owner: "Owner",
+  repo: "Repo",
+  default_branch: "Default branch",
+  html_url: "Repo URL",
+  tag_pattern: "Tag pattern",
+  check_name: "Check name",
+};
 function owner(r) { return (r.full_name || "").split("/")[0] || "OWNER"; }
 function repoName(r) { return (r.full_name || "").split("/")[1] || r.full_name; }
-function formatCmd(tpl, r) {
-  return String(tpl || "")
-    .replaceAll("{full_name}", r.full_name || "")
-    .replaceAll("{owner}", owner(r))
-    .replaceAll("{repo}", repoName(r))
-    .replaceAll("{default_branch}", r.default_branch || "main")
-    .replaceAll("{html_url}", r.html_url || "");
+function defaultFieldValues(r) {
+  return {
+    full_name: r.full_name || "",
+    owner: owner(r),
+    repo: repoName(r),
+    default_branch: r.default_branch || "main",
+    html_url: r.html_url || "",
+    tag_pattern: "v*",
+    check_name: "CHECK_NAME",
+  };
+}
+function formatCmd(tpl, values) {
+  let out = String(tpl || "");
+  for (const [k, v] of Object.entries(values)) {
+    out = out.replaceAll(`{${k}}`, v);
+  }
+  return out;
 }
 const REPOS = __DATA_JSON__;
 const STATS = __STATS_JSON__;
@@ -1818,7 +1841,21 @@ function openDrawer(repoIdx, tagKey, rawLabel) {
   document.getElementById("drawer-meaning").textContent = d.meaning;
   document.getElementById("drawer-impact").textContent = d.impact;
   document.getElementById("drawer-remediation").textContent = d.remediation;
-  document.getElementById("drawer-cmd").textContent = formatCmd(d.cmd, r);
+  const values = defaultFieldValues(r);
+  const fieldsEl = document.getElementById("drawer-fields");
+  const cmdEl = document.getElementById("drawer-cmd");
+  const keys = Object.keys(FIELD_LABELS).filter(k => String(d.cmd || "").includes(`{${k}}`));
+  fieldsEl.innerHTML = keys.map(k =>
+    `<label class="drawer-field"><span>${esc(FIELD_LABELS[k])}</span><input type="text" data-key="${esc(k)}" value="${esc(values[k])}" /></label>`
+  ).join("");
+  const updateCmd = () => { cmdEl.textContent = formatCmd(d.cmd, values); };
+  fieldsEl.querySelectorAll("input").forEach(inp => {
+    inp.oninput = () => {
+      values[inp.dataset.key] = inp.value;
+      updateCmd();
+    };
+  });
+  updateCmd();
   document.getElementById("drawer-copy").textContent = "Copy command";
   document.getElementById("drawer").classList.add("open");
   document.getElementById("drawer").setAttribute("aria-hidden", "false");
