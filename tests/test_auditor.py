@@ -1613,3 +1613,256 @@ class TestCIWorkflowParityAudit:
         assert rows[0]["unrequired_ci_jobs"] == "docker"
         assert rows[0]["missing_ci_contexts"] == "old"
         assert rows[0]["mismatched_integration_ids"] == "audit"
+
+
+class TestHtmlReport:
+    def _sample_manifest(self):
+        return {
+            "generated_at": "2027-01-02T06:35:19+00:00",
+            "authenticated_user": "alice",
+            "repositories": [
+                {
+                    "full_name": "alice/clean-repo",
+                    "html_url": "https://github.com/alice/clean-repo",
+                    "default_branch": "main",
+                    "has_ruleset": True,
+                    "is_active": True,
+                    "enforcement": "active",
+                    "missing_rules": [],
+                    "has_tag_ruleset": True,
+                    "has_codeowners": True,
+                    "codeowners_errors": [],
+                    "has_security_md": True,
+                    "secret_scanning": True,
+                    "secret_scanning_push_protection": True,
+                    "dependabot_alerts": True,
+                    "dependabot_security_updates": True,
+                    "unrequired_ci_jobs": [],
+                    "missing_ci_contexts": [],
+                    "delete_branch_on_merge": True,
+                    "stale_branch_count": 0,
+                    "error": None,
+                },
+                {
+                    "full_name": "alice/problem-repo",
+                    "html_url": "https://github.com/alice/problem-repo",
+                    "default_branch": "main",
+                    "has_ruleset": False,
+                    "is_active": None,
+                    "enforcement": None,
+                    "missing_rules": ["deletion"],
+                    "has_tag_ruleset": False,
+                    "has_codeowners": False,
+                    "codeowners_errors": [],
+                    "has_security_md": False,
+                    "secret_scanning": False,
+                    "secret_scanning_push_protection": False,
+                    "dependabot_alerts": False,
+                    "dependabot_security_updates": False,
+                    "unrequired_ci_jobs": ["test"],
+                    "missing_ci_contexts": ["lint"],
+                    "delete_branch_on_merge": False,
+                    "stale_branch_count": 3,
+                    "error": "500: boom",
+                },
+                {
+                    "full_name": "alice/inactive-repo",
+                    "html_url": "https://github.com/alice/inactive-repo",
+                    "default_branch": "main",
+                    "has_ruleset": True,
+                    "is_active": False,
+                    "enforcement": "disabled",
+                    "missing_rules": [],
+                    "has_tag_ruleset": True,
+                    "has_codeowners": True,
+                    "codeowners_errors": ["bad line"],
+                    "has_security_md": True,
+                    "secret_scanning": True,
+                    "secret_scanning_push_protection": True,
+                    "dependabot_alerts": True,
+                    "dependabot_security_updates": True,
+                    "unrequired_ci_jobs": [],
+                    "missing_ci_contexts": [],
+                    "delete_branch_on_merge": True,
+                    "stale_branch_count": 0,
+                    "error": None,
+                },
+            ],
+        }
+
+    def test_render_html_report_includes_issues_and_valid_js_escape(self):
+        from github_ruleset_auditor import render_html_report
+
+        html_out = render_html_report(self._sample_manifest(), source_label="sample.json")
+        assert "GitHub Ruleset Audit Report" in html_out
+        assert "alice/clean-repo" in html_out
+        assert "alice/problem-repo" in html_out
+        assert "No ruleset" in html_out
+        assert "Ruleset disabled" in html_out
+        assert "Secret scanning off" in html_out
+        assert "Push protection off" in html_out
+        assert "Dependabot alerts off" in html_out
+        assert "Dependabot updates off" in html_out
+        assert "Missing CODEOWNERS" in html_out
+        assert "CODEOWNERS errors (1)" in html_out
+        assert "Missing SECURITY.md" in html_out
+        assert "No tag ruleset" in html_out
+        assert "Unrequired CI jobs (1)" in html_out
+        assert "Missing CI contexts (1)" in html_out
+        assert "Auto-delete branch off" in html_out
+        assert "3 stale branch(es)" in html_out
+        assert "Error: 500: boom" in html_out
+        assert '""":"&quot;"' not in html_out
+        assert "const map = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;'};" in html_out
+        assert "Tag &amp; Remediation Guide" in html_out
+        assert "const TAG_DOCS =" in html_out
+        assert "openDrawer(" in html_out
+        assert "drawer-copy" in html_out
+
+    def test_write_html_report_creates_file(self, tmp_path):
+        from github_ruleset_auditor import write_html_report
+
+        path = write_html_report(self._sample_manifest(), output_dir=str(tmp_path), source_label="m.json")
+        assert os.path.exists(path)
+        assert os.path.basename(path).startswith("ruleset_report_")
+        assert path.endswith(".html")
+
+    def test_cli_report_from_json_works_without_token(self, tmp_path, monkeypatch, capsys):
+        from github_ruleset_auditor import main
+
+        manifest_path = tmp_path / "ruleset_manifest_test.json"
+        manifest_path.write_text(json.dumps(self._sample_manifest()))
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["github-ruleset-auditor", "--report-from-json", str(manifest_path), "--output-dir", str(tmp_path)],
+        )
+        main()
+        captured = capsys.readouterr()
+        assert "HTML report saved:" in captured.out
+        html_files = list(tmp_path.glob("ruleset_report_*.html"))
+        assert len(html_files) == 1
+
+    def test_cli_report_from_json_missing_file_exits(self, tmp_path, monkeypatch):
+        from github_ruleset_auditor import main
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["github-ruleset-auditor", "--report-from-json", str(tmp_path / "nope.json")],
+        )
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 1
+
+    def test_cli_full_scan_with_html_report(self, tmp_path, monkeypatch, capsys):
+        from github_ruleset_auditor import GitHubRulesetAuditor, main
+
+        manifest_path = tmp_path / "ruleset_manifest_20270102_000000.json"
+        csv_path = tmp_path / "ruleset_manifest_20270102_000000.csv"
+        manifest_path.write_text(json.dumps(self._sample_manifest()))
+        csv_path.write_text("repo_name\n")
+
+        monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+        monkeypatch.setattr(GitHubRulesetAuditor, "process_repos", lambda self, **kw: [])
+        monkeypatch.setattr(GitHubRulesetAuditor, "save_manifest", lambda self, d: (str(manifest_path), str(csv_path)))
+        monkeypatch.setattr(GitHubRulesetAuditor, "print_summary", lambda self: None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["github-ruleset-auditor", "-u", "alice", "--output-dir", str(tmp_path), "--html-report"],
+        )
+        main()
+        captured = capsys.readouterr()
+        assert "HTML:" in captured.out
+        assert len(list(tmp_path.glob("ruleset_report_*.html"))) == 1
+
+    def test_issue_tag_docs_stay_in_sync_with_emitted_tags_and_docs(self):
+        import re
+        from pathlib import Path
+        from github_ruleset_auditor import ISSUE_TAG_DOCS, render_html_report
+
+        html_out = render_html_report(self._sample_manifest(), source_label="sync.json")
+        match = re.search(r"const REPOS = (\[.*?\]);", html_out, re.S)
+        assert match, "Expected REPOS JSON array in rendered HTML"
+        repos = json.loads(match.group(1))
+        emitted_tags = {tag for repo in repos for tag, _, _ in repo["issues"]}
+        assert emitted_tags.issubset(ISSUE_TAG_DOCS.keys()), (
+            f"Emitted tags missing from ISSUE_TAG_DOCS: {emitted_tags - set(ISSUE_TAG_DOCS)}"
+        )
+
+        docs_path = Path(__file__).resolve().parent.parent / "docs" / "AUDIT_TAGS.md"
+        docs_text = docs_path.read_text(encoding="utf-8")
+        missing_in_docs = [k for k in ISSUE_TAG_DOCS if f"`{k}`" not in docs_text]
+        assert not missing_in_docs, f"ISSUE_TAG_DOCS keys missing from docs/AUDIT_TAGS.md: {missing_in_docs}"
+
+
+class TestRepoOwnerAndVisibilityFixes:
+    def test_get_repos_uses_user_repos_for_authenticated_private_and_all(self):
+        from github_ruleset_auditor import GitHubRulesetAuditor
+
+        auditor = GitHubRulesetAuditor("token")
+        auditor.authenticated_user = {"login": "alice", "id": 1}
+
+        for visibility in ("private", "all"):
+            with patch("requests.get") as mock_get:
+                mock_get.return_value = Mock(status_code=200, json=lambda: [])
+                auditor.get_repos(username="alice", visibility=visibility)
+                called_url = mock_get.call_args[0][0]
+                called_params = mock_get.call_args[1]["params"]
+                assert called_url == "https://api.github.com/user/repos"
+                assert called_params["visibility"] == visibility
+                assert called_params["affiliation"] == "owner"
+
+    def test_get_repos_uses_users_endpoint_for_public_or_other_user(self):
+        from github_ruleset_auditor import GitHubRulesetAuditor
+
+        auditor = GitHubRulesetAuditor("token")
+        auditor.authenticated_user = {"login": "alice", "id": 1}
+
+        with patch("requests.get") as mock_get:
+            mock_get.return_value = Mock(status_code=200, json=lambda: [])
+            auditor.get_repos(username="alice", visibility="public")
+            assert mock_get.call_args[0][0] == "https://api.github.com/users/alice/repos"
+
+        with patch("requests.get") as mock_get:
+            mock_get.return_value = Mock(status_code=200, json=lambda: [])
+            auditor.get_repos(username="bob", visibility="all")
+            assert mock_get.call_args[0][0] == "https://api.github.com/users/bob/repos"
+
+    def test_process_repos_uses_each_repos_actual_owner(self):
+        from github_ruleset_auditor import GitHubRulesetAuditor
+
+        auditor = GitHubRulesetAuditor("token")
+        auditor.authenticated_user = {"login": "alice", "id": 1}
+        auditor.authenticated_user_id = 1
+        repo = {
+            "name": "collab-repo",
+            "full_name": "other-owner/collab-repo",
+            "owner": {"login": "other-owner"},
+            "default_branch": "main",
+            "html_url": "https://github.com/other-owner/collab-repo",
+            "delete_branch_on_merge": True,
+        }
+        seen_owners = []
+
+        def record_ruleset(owner, repo_name, branch):
+            seen_owners.append(owner)
+            return {"has_ruleset": False}
+
+        with patch.object(auditor, "get_repos", return_value=[repo]), \
+             patch.object(auditor, "check_default_branch_ruleset", side_effect=record_ruleset), \
+             patch.object(auditor, "check_ci_status_check_parity", return_value={"has_workflows": False}), \
+             patch.object(auditor, "check_tag_protection_ruleset", return_value={"has_tag_ruleset": False}), \
+             patch.object(auditor, "get_legacy_branch_protection", return_value={"has_legacy_protection": False}), \
+             patch.object(auditor, "check_codeowners", return_value={"has_codeowners": False}), \
+             patch.object(auditor, "check_security_md", return_value={"has_security_md": False}), \
+             patch.object(auditor, "check_security_and_analysis", return_value={}), \
+             patch.object(auditor, "check_dependabot_alerts", return_value={}), \
+             patch.object(auditor, "check_actions_workflow_permissions", return_value={}), \
+             patch.object(auditor, "check_delete_branch_on_merge", return_value={"delete_branch_on_merge": True}), \
+             patch.object(auditor, "check_stale_branches", return_value={"stale_branch_count": 0, "stale_branches": []}):
+            auditor.process_repos(username="alice", visibility="all")
+
+        assert seen_owners == ["other-owner"]
