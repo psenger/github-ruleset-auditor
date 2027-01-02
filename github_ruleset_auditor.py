@@ -1720,13 +1720,15 @@ def render_html_report(manifest_data: dict, source_label: str = "") -> str:
   th { background: #1c2128; color: var(--muted); font-weight: 600; position: sticky; top: 0; white-space: nowrap; }
   tr:last-child td { border-bottom: none; }
   a { color: var(--info); text-decoration: none; } a:hover { text-decoration: underline; }
-  .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; margin: 1px 4px 2px 0; white-space: nowrap; border: 1px solid transparent; }
-  .pill.bad { background: var(--bad-bg); color: var(--bad); border-color: rgba(248,81,73,0.3); }
-  .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: rgba(210,153,34,0.3); }
-  .pill.ok { background: var(--ok-bg); color: var(--ok); border-color: rgba(63,185,80,0.3); }
-  .pill.muted { background: var(--chip-bg); color: var(--muted); border-color: var(--border); }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; margin: 1px 4px 2px 0; white-space: nowrap; border: 1px solid transparent; transition: opacity 0.12s ease, transform 0.12s ease; }
+  .pill.bad { background: rgba(248,81,73,0.22); color: #ff7b72; border-color: rgba(248,81,73,0.55); }
+  .pill.warn { background: rgba(210,153,34,0.24); color: #f2cc60; border-color: rgba(210,153,34,0.6); }
+  .pill.ok { background: rgba(63,185,80,0.2); color: #56d364; border-color: rgba(63,185,80,0.5); }
+  .pill.muted { background: #30363d; color: #c9d1d9; border-color: #484f58; }
+  .pill.match { opacity: 1 !important; font-weight: 800; border-width: 2px; border-color: #ffffff; box-shadow: 0 0 0 1px rgba(88,166,255,0.85), 0 0 8px rgba(88,166,255,0.45); filter: brightness(1.22); }
+  .pill.dim { opacity: 0.28; }
   .pill.clickable { cursor: pointer; }
-  .pill.clickable:hover { filter: brightness(1.2); }
+  .pill.clickable:hover { opacity: 1; filter: brightness(1.2); }
   .count { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   details.guide { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 16px; }
@@ -1940,7 +1942,7 @@ const filterDefs = [
   ["no-delete-on-merge", "Auto-delete branch off"], ["stale-branches", "Stale branches"],
   ["error", "Audit error"], ["clean", "Clean"],
 ];
-let activeFilter = "all";
+let activeFilters = new Set();
 function filterCount(key) {
   if (key === "all") return REPOS.length;
   if (key === "clean") return REPOS.filter(r => r.issues.length === 0).length;
@@ -1948,24 +1950,40 @@ function filterCount(key) {
 }
 function renderFilters() {
   document.getElementById("filters").innerHTML = filterDefs
-    .filter(([k]) => k === "all" || k === "clean" || k === activeFilter || filterCount(k) > 0)
-    .map(([k, label]) =>
-      `<button class="fbtn ${k === activeFilter ? "active" : ""}" data-k="${k}">${esc(label)} (${filterCount(k)})</button>`
-    ).join("");
+    .filter(([k]) => k === "all" || k === "clean" || activeFilters.has(k) || filterCount(k) > 0)
+    .map(([k, label]) => {
+      const isActive = k === "all" ? activeFilters.size === 0 : activeFilters.has(k);
+      return `<button class="fbtn ${isActive ? "active" : ""}" data-k="${k}">${esc(label)} (${filterCount(k)})</button>`;
+    }).join("");
   document.querySelectorAll(".fbtn").forEach(btn => {
     btn.onclick = () => {
-      activeFilter = (activeFilter === btn.dataset.k && btn.dataset.k !== "all") ? "all" : btn.dataset.k;
+      const k = btn.dataset.k;
+      if (k === "all") {
+        activeFilters.clear();
+      } else if (k === "clean") {
+        if (activeFilters.has("clean")) activeFilters.delete("clean");
+        else activeFilters = new Set(["clean"]);
+      } else {
+        activeFilters.delete("clean");
+        if (activeFilters.has(k)) activeFilters.delete(k);
+        else activeFilters.add(k);
+      }
       renderFilters();
       render();
     };
   });
 }
+function pillHighlightClass(tagKey, isPassing = false) {
+  if (activeFilters.size === 0 || activeFilters.has("clean")) return "";
+  if (!isPassing && activeFilters.has(tagKey)) return " match";
+  return " dim";
+}
 function statusPill(idx, val, okText, badText, tagKey) {
   const d = TAG_DOCS[tagKey];
   const passTip = d && d.pass_meaning ? `${d.pass_meaning} Click for details.` : "Passing. Click for details.";
   const failTip = d ? `${d.meaning} Click for details.` : "Click for details.";
-  if (val === true) return `<span class="pill ok clickable" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(okText)}" data-passing="1" title="${esc(passTip)}">${esc(okText)}</span>`;
-  if (val === false) return `<span class="pill bad clickable" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(badText)}" data-passing="0" title="${esc(failTip)}">${esc(badText)}</span>`;
+  if (val === true) return `<span class="pill ok clickable${pillHighlightClass(tagKey, true)}" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(okText)}" data-passing="1" title="${esc(passTip)}">${esc(okText)}</span>`;
+  if (val === false) return `<span class="pill bad clickable${pillHighlightClass(tagKey, false)}" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(badText)}" data-passing="0" title="${esc(failTip)}">${esc(badText)}</span>`;
   return `<span class="pill muted">n/a</span>`;
 }
 function esc(s) {
@@ -1976,9 +1994,12 @@ function render() {
   const q = document.getElementById("search").value.trim().toLowerCase();
   const sort = document.getElementById("sort").value;
   let rows = REPOS.filter(r => {
-    if (activeFilter === "clean" && r.issues.length > 0) return false;
-    else if (activeFilter !== "all" && activeFilter !== "clean") {
-      if (!r.issues.some(([k]) => k === activeFilter)) return false;
+    if (activeFilters.has("clean")) {
+      if (r.issues.length > 0) return false;
+    } else if (activeFilters.size > 0) {
+      for (const f of activeFilters) {
+        if (!r.issues.some(([k]) => k === f)) return false;
+      }
     }
     if (q) {
       const hay = (r.full_name + " " + r.issues.map(i => i[2]).join(" ")).toLowerCase();
@@ -1991,25 +2012,27 @@ function render() {
     if (sort === "stale") return (b.stale_branch_count - a.stale_branch_count) || a.full_name.localeCompare(b.full_name);
     return (b.critical_count - a.critical_count) || (b.warn_count - a.warn_count) || (b.issues.length - a.issues.length) || a.full_name.localeCompare(b.full_name);
   });
-  document.getElementById("count").textContent = `Showing ${rows.length} of ${REPOS.length} repositories`;
+  const activeLabels = [...activeFilters].map(k => (filterDefs.find(([dk]) => dk === k) || [k, k])[1]);
+  const filterNote = activeLabels.length ? ` (matching ALL: ${activeLabels.join(" AND ")})` : "";
+  document.getElementById("count").textContent = `Showing ${rows.length} of ${REPOS.length} repositories${filterNote}`;
   document.getElementById("tbody").innerHTML = rows.map(r => {
     const idx = REPOS.indexOf(r);
     const rulesetCell = r.has_ruleset
       ? (r.is_active
-          ? `<span class="pill ok clickable" data-idx="${idx}" data-tag="no-ruleset" data-label="active" data-passing="1" title="Default branch ruleset is active. Click for details.">active</span>`
-          : `<span class="pill bad clickable" data-idx="${idx}" data-tag="inactive-ruleset" data-label="${esc(r.enforcement || "inactive")}" data-passing="0" title="Click for details and remediation.">${esc(r.enforcement || "inactive")}</span>`)
-      : `<span class="pill bad clickable" data-idx="${idx}" data-tag="no-ruleset" data-label="missing" data-passing="0" title="Click for details and remediation.">missing</span>`;
+          ? `<span class="pill ok clickable${pillHighlightClass("no-ruleset", true)}" data-idx="${idx}" data-tag="no-ruleset" data-label="active" data-passing="1" title="Default branch ruleset is active. Click for details.">active</span>`
+          : `<span class="pill bad clickable${pillHighlightClass("inactive-ruleset", false)}" data-idx="${idx}" data-tag="inactive-ruleset" data-label="${esc(r.enforcement || "inactive")}" data-passing="0" title="Click for details and remediation.">${esc(r.enforcement || "inactive")}</span>`)
+      : `<span class="pill bad clickable${pillHighlightClass("no-ruleset", false)}" data-idx="${idx}" data-tag="no-ruleset" data-label="missing" data-passing="0" title="Click for details and remediation.">missing</span>`;
     const tagCell = statusPill(idx, r.has_tag_ruleset, "protected", "none", "no-tag-ruleset");
     const secCell = `${statusPill(idx, r.secret_scanning, "secret", "no secret", "no-secret-scanning")}${statusPill(idx, r.push_protection, "push-prot", "no push-prot", "no-push-protection")}${statusPill(idx, r.dependabot_alerts, "dep-alert", "no dep-alert", "no-dependabot-alerts")}`;
     const fileCell = `${statusPill(idx, r.has_codeowners, "CODEOWNERS", "no CODEOWNERS", "no-codeowners")}${statusPill(idx, r.has_security_md, "SECURITY", "no SECURITY", "no-security-md")}`;
     const stalePill = r.stale_branch_count
-      ? `<span class="pill warn clickable" data-idx="${idx}" data-tag="stale-branches" data-label="${r.stale_branch_count} stale" data-passing="0" title="Click for details and remediation.">${r.stale_branch_count} stale</span>`
-      : `<span class="pill ok clickable" data-idx="${idx}" data-tag="stale-branches" data-label="0 stale" data-passing="1" title="No stale branches. Click for details.">0 stale</span>`;
+      ? `<span class="pill warn clickable${pillHighlightClass("stale-branches", false)}" data-idx="${idx}" data-tag="stale-branches" data-label="${r.stale_branch_count} stale" data-passing="0" title="Click for details and remediation.">${r.stale_branch_count} stale</span>`
+      : `<span class="pill ok clickable${pillHighlightClass("stale-branches", true)}" data-idx="${idx}" data-tag="stale-branches" data-label="0 stale" data-passing="1" title="No stale branches. Click for details.">0 stale</span>`;
     const hygCell = `${statusPill(idx, r.delete_branch_on_merge, "auto-del", "keep-branch", "no-delete-on-merge")}${stalePill}`;
     const issueCell = r.issues.length
       ? r.issues.map(([key, sev, txt]) => {
           const tip = TAG_DOCS[key] ? `${TAG_DOCS[key].meaning} Click for impact and remediation.` : "Click for details.";
-          return `<span class="pill ${sev} clickable" data-idx="${idx}" data-tag="${esc(key)}" data-label="${esc(txt)}" data-passing="0" title="${esc(tip)}">${esc(txt)}</span>`;
+          return `<span class="pill ${sev} clickable${pillHighlightClass(key, false)}" data-idx="${idx}" data-tag="${esc(key)}" data-label="${esc(txt)}" data-passing="0" title="${esc(tip)}">${esc(txt)}</span>`;
         }).join("")
       : `<span class="pill ok">No issues</span>`;
     return `<tr>
