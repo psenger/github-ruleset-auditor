@@ -25,6 +25,11 @@ you apply modern GitHub Rulesets (plus optional tag protection and
 
 ## Features
 
+- **Interactive HTML audit report:** Generates a standalone, zero-dependency
+  HTML dashboard (`--html-report` or offline `--report-from-json`) with summary
+  cards, search, sorting, filter pills, a collapsible **Tag & Remediation
+  Guide**, and click-to-open remediation drawers with copyable, repo-specific
+  commands.
 - **Ruleset & branch protection auditing:** Checks default-branch rulesets
   (including org-level inherited rulesets via `includes_parents=true`), verifies
   `enforcement == "active"` and required rule completeness (`deletion`,
@@ -71,6 +76,27 @@ This scans your public repositories and writes timestamped
 `ruleset_manifest_*.json` and `ruleset_manifest_*.csv` files in the current
 directory (or `--output-dir`).
 
+### Interactive HTML report
+
+Add `--html-report` to also write a standalone, searchable, filterable HTML
+report (`ruleset_report_*.html`) alongside the JSON and CSV manifests, or
+rebuild one offline from any existing manifest (no `GITHUB_TOKEN` required).
+Every issue pill is clickable and opens a **Remediation Drawer** with what it
+means, its impact, and copy-ready single-repo commands; the collapsible **Tag &
+Remediation Guide** lists every check in one reference table.
+
+```bash
+# Audit and generate JSON, CSV, and HTML
+github-ruleset-auditor -u YOUR_USERNAME --html-report
+
+# Rebuild an HTML report from an existing manifest (offline)
+github-ruleset-auditor --report-from-json ruleset_manifest_*.json
+```
+
+<img src="./docs/images/html-report.png" alt="Interactive HTML audit report with Remediation Drawer open" width="100%" />
+
+<img src="./docs/images/html-report-guide.png" alt="Expanded Tag and Remediation Guide inside the HTML report" width="100%" />
+
 ### Review and apply
 
 1. Open the generated CSV and set `apply_protection` to `YES` or `NO` per repo.
@@ -110,11 +136,13 @@ Required (pick one):
   -u, --username USER               GitHub username (personal repos)
   -o, --org ORG                     GitHub organization
   -f, --from-csv FILE               Apply rulesets from a CSV manifest
+  --report-from-json FILE           Generate an HTML report from a manifest JSON (offline)
 
 Audit & filtering:
   -v, --visibility TYPE             public (default), private, or all
   -r, --repo NAME                   Process a single repository only
-  --output-dir DIR                  Directory for JSON/CSV manifests (default: .)
+  --output-dir DIR                  Directory for JSON/CSV/HTML outputs (default: .)
+  --html-report                     Also write a standalone HTML report alongside JSON/CSV
   --stale-branch-days N             Flag non-default branches older than N days (default: 90)
   --ignore-branch PATTERN           Branch name/glob to skip in stale checks (repeatable)
 
@@ -195,6 +223,7 @@ github-ruleset-auditor --from-csv ruleset_manifest_20270101_120000.csv
 
 ## Documentation
 
+- [docs/AUDIT_TAGS.md](./docs/AUDIT_TAGS.md) — reference for every HTML report tag, impact, and remediation command
 - [docs/CUSTOMIZATION.md](./docs/CUSTOMIZATION.md) — customizing ruleset payloads
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — workflow, branching, tests, and 90% coverage gate
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) — community participation standards

@@ -43,6 +43,7 @@ import csv
 import base64
 import fnmatch
 import argparse
+import html
 from datetime import datetime, timezone
 from typing import Optional
 from importlib.metadata import version, PackageNotFoundError
@@ -109,12 +110,17 @@ class GitHubRulesetAuditor:
         # For users: public, private, all (but API uses 'owner' for authenticated user's repos)
         if org:
             url = f"{self.base_url}/orgs/{org}/repos"
-            api_type = visibility if visibility != "all" else "all"
+            params = {"type": visibility, "per_page": per_page}
+        elif visibility in ("private", "all") and (
+            self.authenticated_user
+            and username
+            and self.authenticated_user.get("login") == username
+        ):
+            url = f"{self.base_url}/user/repos"
+            params = {"visibility": visibility, "affiliation": "owner", "per_page": per_page}
         else:
             url = f"{self.base_url}/users/{username}/repos"
-            api_type = visibility if visibility != "all" else "all"
-
-        params = {"type": api_type, "per_page": per_page}
+            params = {"type": visibility, "per_page": per_page}
 
         visibility_label = visibility if visibility != "all" else "all (public + private)"
         print(f"\nFetching {visibility_label} repositories for {'org: ' + org if org else 'user: ' + username}...")
@@ -942,7 +948,7 @@ class GitHubRulesetAuditor:
         # Get authenticated user first (needed for bypass actor)
         self.get_authenticated_user()
 
-        owner = org if org else username
+        default_owner = org if org else username
         repos = self.get_repos(username=username, org=org, visibility=visibility)
 
         print(f"\nChecking ruleset status for {len(repos)} repositories...")
@@ -952,6 +958,7 @@ class GitHubRulesetAuditor:
             repo_name = repo["name"]
             default_branch = repo.get("default_branch", "main")
             full_name = repo["full_name"]
+            owner = repo.get("owner", {}).get("login") or default_owner
 
             print(f"[{i}/{len(repos)}] {full_name} (branch: {default_branch})")
 
@@ -1405,6 +1412,674 @@ class GitHubRulesetAuditor:
         print("  • Must open PR with 1 approval")
 
 
+ISSUE_TAG_DOCS = {
+    "no-ruleset": {
+        "label": "No ruleset",
+        "pass_label": "Default-branch ruleset active",
+        "sev": "bad",
+        "meaning": "No GitHub Ruleset targets this repository's default branch.",
+        "pass_meaning": "An active GitHub Ruleset targets this repository's default branch.",
+        "impact": "Anyone with write access can force-push, delete the default branch, or bypass pull request reviews.",
+        "remediation": (
+            "Preview with --dry-run, then run with --apply. Optional flags: --require-codeowners, "
+            "--require-signatures, --require-linear-history, --required-status-check CONTEXT, "
+            "--required-status-check-integration-id 15368, --require-last-push-approval, "
+            "--require-thread-resolution, --bypass-mode pull_request."
+        ),
+        "cmd": (
+            "export GITHUB_TOKEN=$(gh auth token)\n"
+            "# Preview\n"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --dry-run\n"
+            "# Apply\n"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners"
+        ),
+    },
+    "inactive-ruleset": {
+        "label": "Inactive ruleset",
+        "sev": "bad",
+        "meaning": "A default-branch ruleset exists, but its enforcement is set to disabled or evaluate instead of active.",
+        "impact": "Rules are not enforced on pushes or merges, giving a false sense of protection.",
+        "remediation": "Set the ruleset enforcement to active in Settings > Rules > Rulesets or via the GitHub API.",
+        "cmd": "gh api repos/{full_name}/rulesets",
+    },
+    "missing-rules": {
+        "label": "Missing rules",
+        "sev": "bad",
+        "meaning": "The active ruleset is missing one or more core rules (deletion, non_fast_forward, or pull_request).",
+        "impact": "Specific protections such as blocking force-pushes or requiring PR approvals are unenforced.",
+        "remediation": "Edit the ruleset in Settings > Rules > Rulesets to enable the missing rule types.",
+        "cmd": "gh api repos/{full_name}/rulesets",
+    },
+    "no-secret-scanning": {
+        "label": "Secret scanning off",
+        "pass_label": "Secret scanning enabled",
+        "sev": "bad",
+        "meaning": "GitHub secret scanning is disabled for this repository.",
+        "pass_meaning": "GitHub secret scanning is enabled and monitoring git history for leaked secrets.",
+        "impact": "Leaked API keys, tokens, or credentials committed to git history will not trigger alerts.",
+        "remediation": "Enable secret scanning under Settings > Code security (report-only in the CLI).",
+        "cmd": "gh api -X PATCH repos/{full_name} -f security_and_analysis[secret_scanning][status]=enabled",
+    },
+    "no-push-protection": {
+        "label": "Push protection off",
+        "pass_label": "Push protection enabled",
+        "sev": "bad",
+        "meaning": "Secret scanning push protection is disabled.",
+        "pass_meaning": "Secret scanning push protection is enabled and blocks known secret formats on push.",
+        "impact": "Known secret formats are allowed to enter git history instead of being blocked on push.",
+        "remediation": "Enable push protection under Settings > Code security (requires secret scanning enabled; report-only in the CLI).",
+        "cmd": "gh api -X PATCH repos/{full_name} -f security_and_analysis[secret_scanning_push_protection][status]=enabled",
+    },
+    "no-dependabot-alerts": {
+        "label": "Dependabot alerts off",
+        "pass_label": "Dependabot alerts enabled",
+        "sev": "bad",
+        "meaning": "GitHub Dependabot vulnerability alerts are disabled.",
+        "pass_meaning": "GitHub Dependabot vulnerability alerts are enabled for this repository.",
+        "impact": "Known CVEs in dependencies will not be reported.",
+        "remediation": "Enable Dependabot alerts under Settings > Code security (report-only in the CLI).",
+        "cmd": "gh api -X PUT repos/{full_name}/vulnerability-alerts",
+    },
+    "no-dependabot-updates": {
+        "label": "Dependabot updates off",
+        "sev": "warn",
+        "meaning": "Dependabot automated security update PRs are disabled.",
+        "impact": "Vulnerable dependencies require manual version bumps and PRs.",
+        "remediation": "Enable Dependabot security updates under Settings > Code security (report-only in the CLI).",
+        "cmd": "gh api -X PATCH repos/{full_name} -f security_and_analysis[dependabot_security_updates][status]=enabled",
+    },
+    "no-codeowners": {
+        "label": "Missing CODEOWNERS",
+        "pass_label": "CODEOWNERS present",
+        "sev": "warn",
+        "meaning": "No CODEOWNERS file was found at .github/CODEOWNERS, CODEOWNERS, or docs/CODEOWNERS.",
+        "pass_meaning": "A valid CODEOWNERS file is present with no reported errors.",
+        "impact": "GitHub cannot auto-request owner reviews or enforce require_code_owner_review.",
+        "remediation": "Run with --setup-codeowners to interactively create .github/CODEOWNERS (or add --require-codeowners --apply if also creating a ruleset).",
+        "cmd": "export GITHUB_TOKEN=$(gh auth token)\ngithub-ruleset-auditor {target_flag} {owner} -r {repo} --setup-codeowners",
+    },
+    "codeowners-error": {
+        "label": "CODEOWNERS error",
+        "sev": "bad",
+        "meaning": "GitHub reported syntax or ownership validation errors in the CODEOWNERS file.",
+        "impact": "Affected rules may be ignored during review assignment and branch protection checks.",
+        "remediation": "Fix the reported lines in CODEOWNERS and re-run the audit to confirm zero errors.",
+        "cmd": "gh api repos/{full_name}/codeowners/errors",
+    },
+    "no-security-md": {
+        "label": "Missing SECURITY.md",
+        "pass_label": "SECURITY.md present",
+        "sev": "warn",
+        "meaning": "No SECURITY.md policy was found in the repository root, .github/, or docs/.",
+        "pass_meaning": "A SECURITY.md policy file is present in this repository.",
+        "impact": "External reporters lack clear instructions for privately disclosing vulnerabilities.",
+        "remediation": "Add SECURITY.md documenting supported versions and how to report vulnerabilities privately (report-only in the CLI).",
+        "cmd": "# Open the repo in your browser, then go to Security > Security policy > Start setup\ngh repo view {full_name} --web\n# Direct URL: {html_url}/security/policy",
+    },
+    "no-tag-ruleset": {
+        "label": "No tag ruleset",
+        "pass_label": "Tag ruleset active",
+        "sev": "muted",
+        "meaning": "No active tag protection ruleset covers release tags (such as refs/tags/v*).",
+        "pass_meaning": "An active tag protection ruleset covers release tags on this repository.",
+        "impact": "Release tags can be moved or deleted, risking tampered or broken releases.",
+        "remediation": (
+            "Create an active tag ruleset targeting refs/tags/v* (customize with --tag-pattern). "
+            "Note: --protect-tags runs in full-scan mode today; for a single repo use the API command below."
+        ),
+        "cmd": (
+            "export GITHUB_TOKEN=$(gh auth token)\n"
+            "# Full scan (dry-run)\n"
+            "github-ruleset-auditor {target_flag} {owner} --protect-tags --tag-pattern \"{tag_pattern}\" --dry-run\n"
+            "# Single repo via API\n"
+            "gh api -X POST repos/{full_name}/rulesets --input - <<< '{\"name\":\"release-tag-protection\",\"target\":\"tag\",\"enforcement\":\"active\",\"conditions\":{\"ref_name\":{\"include\":[\"refs/tags/{tag_pattern}\"],\"exclude\":[]}},\"rules\":[{\"type\":\"deletion\"},{\"type\":\"non_fast_forward\"}]}'"
+        ),
+    },
+    "ci-gaps": {
+        "label": "CI check gap",
+        "sev": "warn",
+        "meaning": "Observed CI workflow check runs are not required by the ruleset, or required checks were not observed.",
+        "impact": "Pull requests may merge even if failing or skipped CI jobs are not enforced.",
+        "remediation": (
+            "Inspect check-run names on the default branch, then require them with --required-status-check CONTEXT "
+            "and --required-status-check-integration-id 15368 (for new rulesets) or edit the existing ruleset."
+        ),
+        "cmd": (
+            "gh api repos/{full_name}/commits/{default_branch}/check-runs --jq '.check_runs[].name'\n"
+            "# When creating a new ruleset:\n"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --required-status-check \"{check_name}\" --required-status-check-integration-id 15368 --dry-run"
+        ),
+    },
+    "no-delete-on-merge": {
+        "label": "Auto-delete branch off",
+        "pass_label": "Auto-delete branch enabled",
+        "sev": "muted",
+        "meaning": "delete_branch_on_merge is disabled on the repository.",
+        "pass_meaning": "delete_branch_on_merge is enabled on this repository. Merged PR head branches are deleted automatically unless protected from deletion.",
+        "impact": "Merged PR branches accumulate over time, adding clutter and stale-branch noise.",
+        "remediation": (
+            "Preview and enable delete_branch_on_merge with --enable-delete-branch-on-merge (or gh repo edit). "
+            "Caution: GitHub deletes any merged PR head branch unless it is the default branch or protected from deletion. "
+            "If you use promotion branches (for example, development -> stage -> main), protect those branches with a deletion ruleset first or leave this disabled."
+        ),
+        "risk_warning": (
+            "GitHub deletes any merged PR head branch unless it is the default branch or protected by a deletion ruleset. "
+            "If this repo uses promotion branches (such as development -> stage -> main), enabling this can delete development or stage on merge."
+        ),
+        "cmd": (
+            "export GITHUB_TOKEN=$(gh auth token)\n"
+            "# Preview\n"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --enable-delete-branch-on-merge --dry-run\n"
+            "# Apply\n"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --enable-delete-branch-on-merge"
+        ),
+    },
+    "stale-branches": {
+        "label": "Stale branches",
+        "pass_label": "No stale branches",
+        "sev": "warn",
+        "meaning": "One or more non-default branches have had no commits past the stale-branch threshold (default 90 days).",
+        "pass_meaning": "No non-default branches exceed the stale-branch threshold.",
+        "impact": "Old branches drift from the default branch and obscure active work.",
+        "remediation": "Review and manually delete obsolete branches (the auditor never deletes branches automatically).",
+        "cmd": "gh api repos/{full_name}/branches --jq '.[].name'",
+    },
+    "error": {
+        "label": "Audit error",
+        "sev": "bad",
+        "meaning": "An API request failed while checking this repository.",
+        "impact": "One or more status checks could not be verified and may be incomplete.",
+        "remediation": "Confirm token scopes and repository access, then re-audit the single repository.",
+        "cmd": "github-ruleset-auditor {target_flag} {owner} -r {repo}",
+    },
+}
+
+
+def render_html_report(manifest_data: dict, source_label: str = "") -> str:
+    """Render a standalone interactive HTML audit report from manifest data."""
+    repos = manifest_data.get("repositories", [])
+    owner_hint = manifest_data.get("authenticated_user") or ""
+    enriched = []
+    for r in repos:
+        full_name = r.get("full_name", "")
+        issues = []
+        if r.get("error"):
+            issues.append(("error", "bad", f"Error: {r['error']}"))
+        if r.get("has_ruleset") is False:
+            issues.append(("no-ruleset", "bad", "No ruleset"))
+        elif r.get("has_ruleset") and not r.get("is_active"):
+            enf = r.get("enforcement") or "inactive"
+            issues.append(("inactive-ruleset", "bad", f"Ruleset {enf}"))
+        missing_rules = r.get("missing_rules") or []
+        if missing_rules:
+            issues.append(("missing-rules", "bad", "Missing rules: " + ", ".join(missing_rules)))
+        if r.get("secret_scanning") is False:
+            issues.append(("no-secret-scanning", "bad", "Secret scanning off"))
+        if r.get("secret_scanning_push_protection") is False:
+            issues.append(("no-push-protection", "bad", "Push protection off"))
+        if r.get("dependabot_alerts") is False:
+            issues.append(("no-dependabot-alerts", "bad", "Dependabot alerts off"))
+        if r.get("dependabot_security_updates") is False:
+            issues.append(("no-dependabot-updates", "warn", "Dependabot updates off"))
+        if r.get("has_codeowners") is False:
+            issues.append(("no-codeowners", "warn", "Missing CODEOWNERS"))
+        elif r.get("codeowners_errors"):
+            issues.append(("codeowners-error", "bad", f"CODEOWNERS errors ({len(r['codeowners_errors'])})"))
+        if r.get("has_security_md") is False:
+            issues.append(("no-security-md", "warn", "Missing SECURITY.md"))
+        if r.get("has_tag_ruleset") is False:
+            issues.append(("no-tag-ruleset", "muted", "No tag ruleset"))
+        unreq_len = len(r.get("unrequired_ci_jobs") or [])
+        if unreq_len:
+            issues.append(("ci-gaps", "warn", f"Unrequired CI jobs ({unreq_len})"))
+        miss_len = len(r.get("missing_ci_contexts") or [])
+        if miss_len:
+            issues.append(("ci-gaps", "bad", f"Missing CI contexts ({miss_len})"))
+        if r.get("delete_branch_on_merge") is False:
+            issues.append(("no-delete-on-merge", "muted", "Auto-delete branch off"))
+        stale_cnt = r.get("stale_branch_count") or 0
+        if stale_cnt > 0:
+            issues.append(("stale-branches", "warn", f"{stale_cnt} stale branch(es)"))
+
+        enriched.append({
+            "full_name": full_name,
+            "html_url": r.get("html_url", ""),
+            "default_branch": r.get("default_branch", ""),
+            "has_ruleset": r.get("has_ruleset"),
+            "is_active": r.get("is_active"),
+            "enforcement": r.get("enforcement"),
+            "has_tag_ruleset": r.get("has_tag_ruleset"),
+            "has_codeowners": r.get("has_codeowners"),
+            "has_security_md": r.get("has_security_md"),
+            "secret_scanning": r.get("secret_scanning"),
+            "push_protection": r.get("secret_scanning_push_protection"),
+            "dependabot_alerts": r.get("dependabot_alerts"),
+            "delete_branch_on_merge": r.get("delete_branch_on_merge"),
+            "stale_branch_count": stale_cnt,
+            "unrequired_ci_jobs": r.get("unrequired_ci_jobs") or [],
+            "issues": issues,
+            "critical_count": sum(1 for _, sev, _ in issues if sev == "bad"),
+            "warn_count": sum(1 for _, sev, _ in issues if sev == "warn"),
+        })
+
+    stats = {
+        "total": len(enriched),
+        "no_ruleset": sum(1 for e in enriched if e["has_ruleset"] is False),
+        "inactive_ruleset": sum(1 for e in enriched if e["has_ruleset"] and not e["is_active"]),
+        "no_secret_scanning": sum(1 for e in enriched if e["secret_scanning"] is False),
+        "no_codeowners": sum(1 for e in enriched if e["has_codeowners"] is False),
+        "no_security_md": sum(1 for e in enriched if e["has_security_md"] is False),
+        "no_tag_ruleset": sum(1 for e in enriched if e["has_tag_ruleset"] is False),
+        "no_delete_on_merge": sum(1 for e in enriched if e["delete_branch_on_merge"] is False),
+        "stale_total": sum(e["stale_branch_count"] for e in enriched),
+        "ci_gaps": sum(1 for e in enriched if e["unrequired_ci_jobs"]),
+        "clean": sum(1 for e in enriched if not e["issues"]),
+    }
+
+    data_json = json.dumps(enriched).replace("</", "<\\/")
+    stats_json = json.dumps(stats)
+    tag_docs_json = json.dumps(ISSUE_TAG_DOCS).replace("</", "<\\/")
+    generated_label = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    manifest_ts = html.escape(str(manifest_data.get("generated_at", "")))
+    source_html = html.escape(source_label or "manifest")
+    owner_html = html.escape(str(owner_hint))
+
+    template = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GitHub Ruleset Audit Report</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #e6edf3;
+    --muted: #8b949e; --bad: #f85149; --bad-bg: rgba(248,81,73,0.14);
+    --warn: #d29922; --warn-bg: rgba(210,153,34,0.14);
+    --ok: #3fb950; --ok-bg: rgba(63,185,80,0.14);
+    --info: #58a6ff; --info-bg: rgba(88,166,255,0.14); --chip-bg: #21262d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); line-height: 1.45; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 24px; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 20px; }
+  h1 { margin: 0; font-size: 22px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .card .label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .card .val { font-size: 24px; font-weight: 600; }
+  .val.bad { color: var(--bad); } .val.warn { color: var(--warn); } .val.ok { color: var(--ok); }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; align-items: center; }
+  input[type="search"], select { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 13px; }
+  input[type="search"] { min-width: 240px; flex: 1; max-width: 360px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; }
+  button.fbtn { background: var(--chip-bg); color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer; }
+  button.fbtn.active { background: var(--info-bg); border-color: var(--info); color: var(--info); }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-size: 13px; }
+  th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+  th { background: #1c2128; color: var(--muted); font-weight: 600; position: sticky; top: 0; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  a { color: var(--info); text-decoration: none; } a:hover { text-decoration: underline; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; margin: 1px 4px 2px 0; white-space: nowrap; border: 1px solid transparent; transition: opacity 0.12s ease, transform 0.12s ease; }
+  .pill.bad { background: rgba(248,81,73,0.22); color: #ff7b72; border-color: rgba(248,81,73,0.55); }
+  .pill.warn { background: rgba(210,153,34,0.24); color: #f2cc60; border-color: rgba(210,153,34,0.6); }
+  .pill.ok { background: rgba(63,185,80,0.2); color: #56d364; border-color: rgba(63,185,80,0.5); }
+  .pill.muted { background: #30363d; color: #c9d1d9; border-color: #484f58; }
+  .pill.match { opacity: 1 !important; border-color: #ffffff; box-shadow: 0 0 0 1px #ffffff, 0 0 8px rgba(88,166,255,0.6); filter: brightness(1.3); }
+  .pill.dim { opacity: 0.28; }
+  .pill.clickable { cursor: pointer; }
+  .pill.clickable:hover { opacity: 1; filter: brightness(1.2); }
+  .count { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  details.guide { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 16px; }
+  details.guide summary { padding: 10px 14px; cursor: pointer; font-weight: 600; font-size: 13px; color: var(--info); list-style: none; }
+  details.guide summary::-webkit-details-marker { display: none; }
+  details.guide .guide-body { padding: 0 14px 14px; overflow-x: auto; }
+  details.guide table { font-size: 12px; }
+  .drawer-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 40; }
+  .drawer-backdrop.open { display: block; }
+  .drawer { position: fixed; top: 0; right: -460px; width: min(440px, 100vw); height: 100vh; background: var(--panel); border-left: 1px solid var(--border); padding: 20px; z-index: 50; overflow-y: auto; transition: right 0.16s ease-out; }
+  .drawer.open { right: 0; }
+  .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 16px; }
+  .drawer h2 { margin: 0; font-size: 16px; }
+  .drawer h3 { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .drawer p { margin: 0; font-size: 13px; color: var(--text); }
+  .drawer pre { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 8px 0 0; }
+  .drawer-fields { display: grid; gap: 8px; margin-top: 10px; }
+  .drawer-field { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+  .drawer-field input, .drawer-field select { background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .drawer-close { background: var(--chip-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+  .copy-btn { margin-top: 8px; background: var(--info-bg); color: var(--info); border: 1px solid rgba(88,166,255,0.4); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  .copy-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .risk-box { display: none; margin-top: 12px; background: var(--warn-bg); border: 1px solid rgba(210,153,34,0.45); border-radius: 6px; padding: 10px; font-size: 12px; }
+  .risk-box.show { display: block; }
+  .risk-box label { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; cursor: pointer; color: var(--text); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>GitHub Ruleset Audit Report</h1>
+      <div class="meta">User: <strong>__OWNER__</strong> &middot; Source: <span class="mono">__SOURCE__</span> (__MANIFEST_TS__)</div>
+    </div>
+    <div class="meta">Report built: __GENERATED__</div>
+  </header>
+  <div class="grid" id="cards"></div>
+  <details class="guide" id="tag-guide">
+    <summary>&#9432; Tag &amp; Remediation Guide (click to expand, or click any issue pill in the table)</summary>
+    <div class="guide-body">
+      <table>
+        <thead><tr><th>Tag</th><th>Severity</th><th>What it means</th><th>Impact</th><th>How to remediate</th></tr></thead>
+        <tbody id="guide-tbody"></tbody>
+      </table>
+    </div>
+  </details>
+  <div class="controls">
+    <input type="search" id="search" placeholder="Search repos or issues..." />
+    <select id="sort">
+      <option value="severity">Sort: Most severe first</option>
+      <option value="name">Sort: Name (A-Z)</option>
+      <option value="stale">Sort: Stale branches (high-low)</option>
+    </select>
+  </div>
+  <div class="controls"><div class="filters" id="filters"></div></div>
+  <div class="count" id="count"></div>
+  <table>
+    <thead>
+      <tr><th>Repository</th><th>Branch</th><th>Ruleset</th><th>Tag</th><th>Security</th><th>Files</th><th>Hygiene</th><th>Issues</th></tr>
+    </thead>
+    <tbody id="tbody"></tbody>
+  </table>
+</div>
+<div class="drawer-backdrop" id="drawer-backdrop"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <div>
+      <h2 id="drawer-title"></h2>
+      <div class="meta" id="drawer-repo"></div>
+    </div>
+    <button class="drawer-close" id="drawer-close" type="button">Close</button>
+  </div>
+  <div id="drawer-sev"></div>
+  <h3>What it means</h3>
+  <p id="drawer-meaning"></p>
+  <h3>Impact</h3>
+  <p id="drawer-impact"></p>
+  <h3>How to remediate</h3>
+  <p id="drawer-remediation"></p>
+  <div class="risk-box" id="drawer-risk">
+    <div id="drawer-risk-text"></div>
+    <label><input type="checkbox" id="drawer-risk-ack" /> <span>I understand this risk and want to copy this command.</span></label>
+  </div>
+  <div class="drawer-fields" id="drawer-fields"></div>
+  <pre class="mono" id="drawer-cmd"></pre>
+  <button class="copy-btn" id="drawer-copy" type="button">Copy command</button>
+</aside>
+<script>
+const TAG_DOCS = __TAG_DOCS_JSON__;
+const FIELD_LABELS = {
+  target_flag: "Target type",
+  full_name: "Repo (owner/name)",
+  owner: "Owner / Org",
+  repo: "Repo",
+  default_branch: "Default branch",
+  html_url: "Repo URL",
+  tag_pattern: "Tag pattern",
+  check_name: "Check name",
+};
+function owner(r) { return (r.full_name || "").split("/")[0] || "OWNER"; }
+function repoName(r) { return (r.full_name || "").split("/")[1] || r.full_name; }
+function defaultFieldValues(r) {
+  return {
+    target_flag: "-u",
+    full_name: r.full_name || "",
+    owner: owner(r),
+    repo: repoName(r),
+    default_branch: r.default_branch || "main",
+    html_url: r.html_url || "",
+    tag_pattern: "v*",
+    check_name: "CHECK_NAME",
+  };
+}
+function formatCmd(tpl, values) {
+  let out = String(tpl || "");
+  for (const [k, v] of Object.entries(values)) {
+    out = out.replaceAll(`{${k}}`, v);
+  }
+  return out;
+}
+const REPOS = __DATA_JSON__;
+const STATS = __STATS_JSON__;
+const cards = [
+  { label: "Total scanned", val: STATS.total, cls: "" },
+  { label: "No ruleset", val: STATS.no_ruleset, cls: STATS.no_ruleset ? "bad" : "ok" },
+  { label: "Inactive ruleset", val: STATS.inactive_ruleset, cls: STATS.inactive_ruleset ? "bad" : "ok" },
+  { label: "Secret scan off", val: STATS.no_secret_scanning, cls: STATS.no_secret_scanning ? "bad" : "ok" },
+  { label: "Missing CODEOWNERS", val: STATS.no_codeowners, cls: "warn" },
+  { label: "Missing SECURITY.md", val: STATS.no_security_md, cls: "warn" },
+  { label: "No tag ruleset", val: STATS.no_tag_ruleset, cls: "warn" },
+  { label: "CI check gaps", val: STATS.ci_gaps, cls: "warn" },
+  { label: "Auto-delete off", val: STATS.no_delete_on_merge, cls: "warn" },
+  { label: "Stale branches", val: STATS.stale_total, cls: "warn" },
+  { label: "Fully clean", val: STATS.clean, cls: "ok" },
+];
+document.getElementById("cards").innerHTML = cards.map(c =>
+  `<div class="card"><div class="label">${c.label}</div><div class="val ${c.cls}">${c.val}</div></div>`
+).join("");
+document.getElementById("guide-tbody").innerHTML = Object.entries(TAG_DOCS).map(([key, d]) =>
+  `<tr><td><span class="pill ${d.sev}">${esc(d.label)}</span></td><td>${esc(d.sev)}</td><td>${esc(d.meaning)}</td><td>${esc(d.impact)}</td><td>${esc(d.remediation)}</td></tr>`
+).join("");
+function openDrawer(repoIdx, tagKey, rawLabel, isPassing = false) {
+  const r = REPOS[repoIdx];
+  const d = TAG_DOCS[tagKey] || { label: rawLabel, sev: "muted", meaning: rawLabel, impact: "See repository details.", remediation: "Inspect the repository settings on GitHub.", cmd: "gh repo view {full_name}" };
+  document.getElementById("drawer-title").textContent = (isPassing && d.pass_label) ? d.pass_label : d.label;
+  document.getElementById("drawer-repo").textContent = r.full_name;
+  document.getElementById("drawer-sev").innerHTML = isPassing
+    ? `<span class="pill ok">passing: ${esc(rawLabel)}</span>`
+    : `<span class="pill ${d.sev}">${esc(rawLabel)}</span>`;
+  document.getElementById("drawer-meaning").textContent = (isPassing && d.pass_meaning) ? d.pass_meaning : d.meaning;
+  document.getElementById("drawer-impact").textContent = d.impact;
+  document.getElementById("drawer-remediation").textContent = d.remediation;
+  const riskBox = document.getElementById("drawer-risk");
+  const riskAck = document.getElementById("drawer-risk-ack");
+  const copyBtn = document.getElementById("drawer-copy");
+  riskAck.checked = false;
+  if (!isPassing && d.risk_warning) {
+    document.getElementById("drawer-risk-text").textContent = d.risk_warning;
+    riskBox.classList.add("show");
+    copyBtn.disabled = true;
+    riskAck.onchange = () => { copyBtn.disabled = !riskAck.checked; };
+  } else {
+    riskBox.classList.remove("show");
+    copyBtn.disabled = false;
+    riskAck.onchange = null;
+  }
+  const values = defaultFieldValues(r);
+  const fieldsEl = document.getElementById("drawer-fields");
+  const cmdEl = document.getElementById("drawer-cmd");
+  const keys = Object.keys(FIELD_LABELS).filter(k => String(d.cmd || "").includes(`{${k}}`));
+  fieldsEl.innerHTML = keys.map(k => {
+    if (k === "target_flag") {
+      return `<label class="drawer-field"><span>${esc(FIELD_LABELS[k])}</span><select data-key="target_flag"><option value="-u" selected>User (-u)</option><option value="-o">Organization (-o)</option></select></label>`;
+    }
+    return `<label class="drawer-field"><span>${esc(FIELD_LABELS[k])}</span><input type="text" data-key="${esc(k)}" value="${esc(values[k])}" /></label>`;
+  }).join("");
+  const updateCmd = () => { cmdEl.textContent = formatCmd(d.cmd, values); };
+  fieldsEl.querySelectorAll("input, select").forEach(el => {
+    const evt = el.tagName === "SELECT" ? "change" : "input";
+    el.addEventListener(evt, () => {
+      values[el.dataset.key] = el.value;
+      updateCmd();
+    });
+  });
+  updateCmd();
+  document.getElementById("drawer-copy").textContent = "Copy command";
+  document.getElementById("drawer").classList.add("open");
+  document.getElementById("drawer").setAttribute("aria-hidden", "false");
+  document.getElementById("drawer-backdrop").classList.add("open");
+}
+function closeDrawer() {
+  document.getElementById("drawer").classList.remove("open");
+  document.getElementById("drawer").setAttribute("aria-hidden", "true");
+  document.getElementById("drawer-backdrop").classList.remove("open");
+}
+document.getElementById("drawer-close").onclick = closeDrawer;
+document.getElementById("drawer-backdrop").onclick = closeDrawer;
+document.getElementById("drawer-copy").onclick = () => {
+  const text = document.getElementById("drawer-cmd").textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(text);
+  document.getElementById("drawer-copy").textContent = "Copied!";
+};
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+const filterDefs = [
+  ["all", "All"], ["no-ruleset", "No ruleset"], ["inactive-ruleset", "Inactive ruleset"],
+  ["missing-rules", "Missing rules"], ["no-secret-scanning", "Secret scan off"],
+  ["no-push-protection", "Push prot off"], ["no-dependabot-alerts", "Dep alerts off"],
+  ["no-dependabot-updates", "Dep updates off"], ["no-codeowners", "No CODEOWNERS"],
+  ["codeowners-error", "CODEOWNERS error"], ["no-security-md", "No SECURITY.md"],
+  ["no-tag-ruleset", "No tag ruleset"], ["ci-gaps", "CI gaps"],
+  ["no-delete-on-merge", "Auto-delete branch off"], ["stale-branches", "Stale branches"],
+  ["error", "Audit error"], ["clean", "Clean"],
+];
+let activeFilters = new Set();
+function filterCount(key) {
+  if (key === "all") return REPOS.length;
+  if (key === "clean") return REPOS.filter(r => r.issues.length === 0).length;
+  return REPOS.filter(r => r.issues.some(([k]) => k === key)).length;
+}
+function renderFilters() {
+  document.getElementById("filters").innerHTML = filterDefs
+    .filter(([k]) => k === "all" || k === "clean" || activeFilters.has(k) || filterCount(k) > 0)
+    .map(([k, label]) => {
+      const isActive = k === "all" ? activeFilters.size === 0 : activeFilters.has(k);
+      return `<button class="fbtn ${isActive ? "active" : ""}" data-k="${k}">${esc(label)} (${filterCount(k)})</button>`;
+    }).join("");
+  document.querySelectorAll(".fbtn").forEach(btn => {
+    btn.onclick = () => {
+      const k = btn.dataset.k;
+      if (k === "all") {
+        activeFilters.clear();
+      } else if (k === "clean") {
+        if (activeFilters.has("clean")) activeFilters.delete("clean");
+        else activeFilters = new Set(["clean"]);
+      } else {
+        activeFilters.delete("clean");
+        if (activeFilters.has(k)) activeFilters.delete(k);
+        else activeFilters.add(k);
+      }
+      renderFilters();
+      render();
+    };
+  });
+}
+function pillHighlightClass(tagKey, isPassing = false) {
+  if (activeFilters.size === 0 || activeFilters.has("clean")) return "";
+  if (!isPassing && activeFilters.has(tagKey)) return " match";
+  return " dim";
+}
+function statusPill(idx, val, okText, badText, tagKey) {
+  const d = TAG_DOCS[tagKey];
+  const passTip = d && d.pass_meaning ? `${d.pass_meaning} Click for details.` : "Passing. Click for details.";
+  const failTip = d ? `${d.meaning} Click for details.` : "Click for details.";
+  if (val === true) return `<span class="pill ok clickable${pillHighlightClass(tagKey, true)}" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(okText)}" data-passing="1" title="${esc(passTip)}">${esc(okText)}</span>`;
+  if (val === false) return `<span class="pill bad clickable${pillHighlightClass(tagKey, false)}" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(badText)}" data-passing="0" title="${esc(failTip)}">${esc(badText)}</span>`;
+  return `<span class="pill muted">n/a</span>`;
+}
+function esc(s) {
+  const map = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+  return String(s).replace(/[&<>"']/g, c => map[c]);
+}
+function render() {
+  const q = document.getElementById("search").value.trim().toLowerCase();
+  const sort = document.getElementById("sort").value;
+  let rows = REPOS.filter(r => {
+    if (activeFilters.has("clean")) {
+      if (r.issues.length > 0) return false;
+    } else if (activeFilters.size > 0) {
+      for (const f of activeFilters) {
+        if (!r.issues.some(([k]) => k === f)) return false;
+      }
+    }
+    if (q) {
+      const hay = (r.full_name + " " + r.issues.map(i => i[2]).join(" ")).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  rows.sort((a, b) => {
+    if (sort === "name") return a.full_name.localeCompare(b.full_name);
+    if (sort === "stale") return (b.stale_branch_count - a.stale_branch_count) || a.full_name.localeCompare(b.full_name);
+    return (b.critical_count - a.critical_count) || (b.warn_count - a.warn_count) || (b.issues.length - a.issues.length) || a.full_name.localeCompare(b.full_name);
+  });
+  const activeLabels = [...activeFilters].map(k => (filterDefs.find(([dk]) => dk === k) || [k, k])[1]);
+  const filterNote = activeLabels.length ? ` (matching ALL: ${activeLabels.join(" AND ")})` : "";
+  document.getElementById("count").textContent = `Showing ${rows.length} of ${REPOS.length} repositories${filterNote}`;
+  document.getElementById("tbody").innerHTML = rows.map(r => {
+    const idx = REPOS.indexOf(r);
+    const rulesetCell = r.has_ruleset
+      ? (r.is_active
+          ? `<span class="pill ok clickable${pillHighlightClass("no-ruleset", true)}" data-idx="${idx}" data-tag="no-ruleset" data-label="active" data-passing="1" title="Default branch ruleset is active. Click for details.">active</span>`
+          : `<span class="pill bad clickable${pillHighlightClass("inactive-ruleset", false)}" data-idx="${idx}" data-tag="inactive-ruleset" data-label="${esc(r.enforcement || "inactive")}" data-passing="0" title="Click for details and remediation.">${esc(r.enforcement || "inactive")}</span>`)
+      : `<span class="pill bad clickable${pillHighlightClass("no-ruleset", false)}" data-idx="${idx}" data-tag="no-ruleset" data-label="missing" data-passing="0" title="Click for details and remediation.">missing</span>`;
+    const tagCell = statusPill(idx, r.has_tag_ruleset, "protected", "none", "no-tag-ruleset");
+    const secCell = `${statusPill(idx, r.secret_scanning, "secret", "no secret", "no-secret-scanning")}${statusPill(idx, r.push_protection, "push-prot", "no push-prot", "no-push-protection")}${statusPill(idx, r.dependabot_alerts, "dep-alert", "no dep-alert", "no-dependabot-alerts")}`;
+    const fileCell = `${statusPill(idx, r.has_codeowners, "CODEOWNERS", "no CODEOWNERS", "no-codeowners")}${statusPill(idx, r.has_security_md, "SECURITY", "no SECURITY", "no-security-md")}`;
+    const stalePill = r.stale_branch_count
+      ? `<span class="pill warn clickable${pillHighlightClass("stale-branches", false)}" data-idx="${idx}" data-tag="stale-branches" data-label="${r.stale_branch_count} stale" data-passing="0" title="Click for details and remediation.">${r.stale_branch_count} stale</span>`
+      : `<span class="pill ok clickable${pillHighlightClass("stale-branches", true)}" data-idx="${idx}" data-tag="stale-branches" data-label="0 stale" data-passing="1" title="No stale branches. Click for details.">0 stale</span>`;
+    const hygCell = `${statusPill(idx, r.delete_branch_on_merge, "auto-del", "keep-branch", "no-delete-on-merge")}${stalePill}`;
+    const issueCell = r.issues.length
+      ? r.issues.map(([key, sev, txt]) => {
+          const tip = TAG_DOCS[key] ? `${TAG_DOCS[key].meaning} Click for impact and remediation.` : "Click for details.";
+          return `<span class="pill ${sev} clickable${pillHighlightClass(key, false)}" data-idx="${idx}" data-tag="${esc(key)}" data-label="${esc(txt)}" data-passing="0" title="${esc(tip)}">${esc(txt)}</span>`;
+        }).join("")
+      : `<span class="pill ok">No issues</span>`;
+    return `<tr>
+      <td><a href="${esc(r.html_url)}" target="_blank" rel="noopener">${esc(r.full_name)}</a></td>
+      <td class="mono">${esc(r.default_branch)}</td>
+      <td>${rulesetCell}</td>
+      <td>${tagCell}</td>
+      <td>${secCell}</td>
+      <td>${fileCell}</td>
+      <td>${hygCell}</td>
+      <td>${issueCell}</td>
+    </tr>`;
+  }).join("");
+  document.querySelectorAll("#tbody .pill.clickable").forEach(el => {
+    el.onclick = () => openDrawer(Number(el.dataset.idx), el.dataset.tag, el.dataset.label, el.dataset.passing === "1");
+  });
+}
+document.getElementById("search").oninput = render;
+document.getElementById("sort").onchange = render;
+renderFilters();
+render();
+</script>
+</body>
+</html>
+"""
+    return (
+        template
+        .replace("__OWNER__", owner_html)
+        .replace("__SOURCE__", source_html)
+        .replace("__MANIFEST_TS__", manifest_ts)
+        .replace("__GENERATED__", generated_label)
+        .replace("__DATA_JSON__", data_json)
+        .replace("__STATS_JSON__", stats_json)
+        .replace("__TAG_DOCS_JSON__", tag_docs_json)
+    )
+
+
+def write_html_report(manifest_data: dict, output_dir: str = ".", source_label: str = "") -> str:
+    """Write a standalone HTML audit report to output_dir and return its path."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    html_path = os.path.join(output_dir, f"ruleset_report_{timestamp}.html")
+    content = render_html_report(manifest_data, source_label=source_label)
+    with open(html_path, "w") as f:
+        f.write(content)
+    return html_path
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Audit and enforce branch protection rulesets"
@@ -1415,6 +2090,8 @@ def main():
     group.add_argument("--org", "-o", help="GitHub organization name")
     group.add_argument("--from-csv", "-f", metavar="CSV_FILE",
                         help="Apply rulesets from a user-edited CSV file")
+    group.add_argument("--report-from-json", metavar="JSON_FILE",
+                        help="Generate an HTML report from an existing manifest JSON file (offline)")
 
     parser.add_argument("--apply", "-a", action="store_true",
                         help="Create rulesets for repos that don't have them")
@@ -1422,6 +2099,8 @@ def main():
                         help="Show what would be done without making changes")
     parser.add_argument("--output-dir", default=".",
                         help="Directory to save manifest files (default: current directory)")
+    parser.add_argument("--html-report", action="store_true",
+                        help="Also write a standalone interactive HTML report alongside JSON/CSV")
     parser.add_argument("--token", "-t",
                         help="GitHub token (or set GITHUB_TOKEN env var)")
     parser.add_argument("--repo", "-r", metavar="REPO_NAME",
@@ -1467,6 +2146,24 @@ def main():
         print("Error: --stale-branch-days must be a non-negative integer.")
         sys.exit(1)
 
+    # Create output directory if needed
+    os.makedirs(args.output_dir, exist_ok=True)
+
+    # Offline mode: rebuild HTML report from an existing manifest JSON
+    if args.report_from_json:
+        if not os.path.exists(args.report_from_json):
+            print(f"Error: JSON manifest file not found: {args.report_from_json}")
+            sys.exit(1)
+        with open(args.report_from_json, "r") as f:
+            manifest_data = json.load(f)
+        html_path = write_html_report(
+            manifest_data,
+            output_dir=args.output_dir,
+            source_label=os.path.basename(args.report_from_json),
+        )
+        print(f"HTML report saved: {html_path}")
+        return
+
     # Get token
     token = args.token or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -1478,8 +2175,7 @@ def main():
         print("\nCreate token at: https://github.com/settings/tokens")
         sys.exit(1)
 
-    # Create output directory if needed
-    os.makedirs(args.output_dir, exist_ok=True)
+    # Create output directory if needed (handled above)
 
     # Run the auditor
     auditor = GitHubRulesetAuditor(token)
@@ -1700,6 +2396,16 @@ def main():
     print(f"\nManifest saved:")
     print(f"  JSON: {json_path}")
     print(f"  CSV:  {csv_path}")
+
+    if args.html_report:
+        with open(json_path, "r") as f:
+            manifest_data = json.load(f)
+        html_path = write_html_report(
+            manifest_data,
+            output_dir=args.output_dir,
+            source_label=os.path.basename(json_path),
+        )
+        print(f"  HTML: {html_path}")
 
     # Print summary
     auditor.print_summary()

@@ -6,6 +6,7 @@
 # Generated manifest files (may contain repo URLs and usernames)
 ruleset_manifest_*.json
 ruleset_manifest_*.csv
+ruleset_report_*.html
 
 # IDE settings
 .idea/

@@ -32,3 +32,6 @@ jobs:
 
       - name: Run unit tests with coverage
         run: pytest tests/ -v --cov=github_ruleset_auditor --cov-report=term-missing
+
+      - name: Check audit tag docs drift
+        run: pytest tests/test_auditor.py -v -k test_issue_tag_docs_stay_in_sync_with_emitted_tags_and_docs
