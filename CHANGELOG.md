@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2027-01-02
+
+### Added
+- **Required status checks auditing & pinning (#21, #23):**
+  - Parse `required_status_checks` inside `check_default_branch_ruleset()` (zero
+    extra API calls) to report `has_required_status_checks`,
+    `strict_required_status_checks_policy`, `required_status_checks` (contexts
+    and `integration_id`), and `unpinned_status_checks`.
+  - Added `GITHUB_ACTIONS_INTEGRATION_ID = 15368`, optional
+    `required_status_check_integration_id` parameter, and CLI flag
+    `--required-status-check-integration-id ID` when creating rulesets.
+  - Surfaced status-check audit fields and summary counts in console output
+    (`-r` and full scan), JSON manifests, and CSV manifests.
+- **CI workflow parity auditing (#22, #24):**
+  - Added `check_ci_status_check_parity()` (dependency-free via GitHub Contents
+    and Check Runs APIs) to compare observed default-branch check runs against
+    ruleset `required_status_checks` when `.github/workflows/` contains YAML
+    workflow files.
+  - Reports `has_workflows`, `unrequired_ci_jobs`, `missing_ci_contexts`, and
+    `mismatched_integration_ids` in console output, JSON manifests, and CSV
+    manifests.
+
 ## [2.0.0] - 2027-01-01
 
 ### Breaking Changes
@@ -83,9 +105,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 | Version | Date       | Highlights |
 |---------|------------|------------|
+| 2.1.0   | 2027-01-02 | `required_status_checks` auditing, `integration_id` pinning, and CI workflow parity checks |
 | 2.0.0   | 2027-01-01 | Python 3.10+, security & branch hygiene audits, tag protection, 90% CI coverage gate, 0 Dependabot alerts |
 | 1.0.0   | 2025-12-17 | Initial release |
 
-[Unreleased]: https://github.com/psenger/github-ruleset-auditor/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/psenger/github-ruleset-auditor/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/psenger/github-ruleset-auditor/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/psenger/github-ruleset-auditor/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/psenger/github-ruleset-auditor/releases/tag/v1.0.0
