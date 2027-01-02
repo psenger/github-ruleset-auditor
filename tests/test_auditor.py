@@ -1782,6 +1782,9 @@ class TestHtmlReport:
 
     def test_issue_tag_docs_stay_in_sync_with_emitted_tags_and_docs(self):
         import re
+        import shutil
+        import subprocess
+        import tempfile
         from pathlib import Path
         from github_ruleset_auditor import ISSUE_TAG_DOCS, render_html_report
 
@@ -1794,10 +1797,44 @@ class TestHtmlReport:
             f"Emitted tags missing from ISSUE_TAG_DOCS: {emitted_tags - set(ISSUE_TAG_DOCS)}"
         )
 
+        # Every literal data-tag="..." or statusPill(..., "key") in HTML must exist in ISSUE_TAG_DOCS
+        literal_tags = set(re.findall(r'data-tag="([a-z0-9-]+)"', html_out))
+        pill_tags = set(re.findall(r'statusPill\([^)]*,\s*"([a-z0-9-]+)"\)', html_out))
+        unknown_ui_tags = (literal_tags | pill_tags) - set(ISSUE_TAG_DOCS)
+        assert not unknown_ui_tags, f"UI tags missing from ISSUE_TAG_DOCS: {unknown_ui_tags}"
+
+        # Passing pills must have dedicated passing copy, and no-ruleset must not auto-enable delete_branch_on_merge
+        for pass_tag in (
+            "no-ruleset", "no-tag-ruleset", "no-secret-scanning", "no-push-protection",
+            "no-dependabot-alerts", "no-codeowners", "no-security-md",
+            "no-delete-on-merge", "stale-branches",
+        ):
+            assert ISSUE_TAG_DOCS[pass_tag].get("pass_label"), f"{pass_tag} missing pass_label"
+            assert ISSUE_TAG_DOCS[pass_tag].get("pass_meaning"), f"{pass_tag} missing pass_meaning"
+        assert "--enable-delete-branch-on-merge" not in ISSUE_TAG_DOCS["no-ruleset"]["cmd"]
+        assert ISSUE_TAG_DOCS["no-delete-on-merge"].get("risk_warning")
+        assert "drawer-risk-ack" in html_out
+
+        # Check content (not just key names) in docs/AUDIT_TAGS.md
         docs_path = Path(__file__).resolve().parent.parent / "docs" / "AUDIT_TAGS.md"
         docs_text = docs_path.read_text(encoding="utf-8")
-        missing_in_docs = [k for k in ISSUE_TAG_DOCS if f"`{k}`" not in docs_text]
-        assert not missing_in_docs, f"ISSUE_TAG_DOCS keys missing from docs/AUDIT_TAGS.md: {missing_in_docs}"
+        for key, doc in ISSUE_TAG_DOCS.items():
+            assert f"`{key}`" in docs_text, f"Missing key `{key}` in docs/AUDIT_TAGS.md"
+            assert doc["meaning"] in docs_text, f"Meaning drift for `{key}` in docs/AUDIT_TAGS.md"
+            assert doc["impact"] in docs_text, f"Impact drift for `{key}` in docs/AUDIT_TAGS.md"
+            assert doc["remediation"] in docs_text, f"Remediation drift for `{key}` in docs/AUDIT_TAGS.md"
+            assert doc["cmd"] in docs_text, f"Command drift for `{key}` in docs/AUDIT_TAGS.md"
+
+        # Validate generated JavaScript syntax when Node.js is available
+        node = shutil.which("node")
+        if node:
+            script_match = re.search(r"<script>(.*)</script>", html_out, re.S)
+            assert script_match, "Expected <script> block in HTML output"
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=True) as tf:
+                tf.write(script_match.group(1))
+                tf.flush()
+                proc = subprocess.run([node, "--check", tf.name], capture_output=True, text=True)
+                assert proc.returncode == 0, f"Generated JS syntax error:\n{proc.stderr}"
 
 
 class TestRepoOwnerAndVisibilityFixes:

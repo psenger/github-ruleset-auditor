@@ -1415,8 +1415,10 @@ class GitHubRulesetAuditor:
 ISSUE_TAG_DOCS = {
     "no-ruleset": {
         "label": "No ruleset",
+        "pass_label": "Default-branch ruleset active",
         "sev": "bad",
         "meaning": "No GitHub Ruleset targets this repository's default branch.",
+        "pass_meaning": "An active GitHub Ruleset targets this repository's default branch.",
         "impact": "Anyone with write access can force-push, delete the default branch, or bypass pull request reviews.",
         "remediation": (
             "Preview with --dry-run, then run with --apply. Optional flags: --require-codeowners, "
@@ -1427,9 +1429,9 @@ ISSUE_TAG_DOCS = {
         "cmd": (
             "export GITHUB_TOKEN=$(gh auth token)\n"
             "# Preview\n"
-            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge --dry-run\n"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --dry-run\n"
             "# Apply\n"
-            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners"
         ),
     },
     "inactive-ruleset": {
@@ -1450,24 +1452,30 @@ ISSUE_TAG_DOCS = {
     },
     "no-secret-scanning": {
         "label": "Secret scanning off",
+        "pass_label": "Secret scanning enabled",
         "sev": "bad",
         "meaning": "GitHub secret scanning is disabled for this repository.",
+        "pass_meaning": "GitHub secret scanning is enabled and monitoring git history for leaked secrets.",
         "impact": "Leaked API keys, tokens, or credentials committed to git history will not trigger alerts.",
         "remediation": "Enable secret scanning under Settings > Code security (report-only in the CLI).",
         "cmd": "gh api -X PATCH repos/{full_name} -f security_and_analysis[secret_scanning][status]=enabled",
     },
     "no-push-protection": {
         "label": "Push protection off",
+        "pass_label": "Push protection enabled",
         "sev": "bad",
         "meaning": "Secret scanning push protection is disabled.",
+        "pass_meaning": "Secret scanning push protection is enabled and blocks known secret formats on push.",
         "impact": "Known secret formats are allowed to enter git history instead of being blocked on push.",
         "remediation": "Enable push protection under Settings > Code security (requires secret scanning enabled; report-only in the CLI).",
         "cmd": "gh api -X PATCH repos/{full_name} -f security_and_analysis[secret_scanning_push_protection][status]=enabled",
     },
     "no-dependabot-alerts": {
         "label": "Dependabot alerts off",
+        "pass_label": "Dependabot alerts enabled",
         "sev": "bad",
         "meaning": "GitHub Dependabot vulnerability alerts are disabled.",
+        "pass_meaning": "GitHub Dependabot vulnerability alerts are enabled for this repository.",
         "impact": "Known CVEs in dependencies will not be reported.",
         "remediation": "Enable Dependabot alerts under Settings > Code security (report-only in the CLI).",
         "cmd": "gh api -X PUT repos/{full_name}/vulnerability-alerts",
@@ -1482,8 +1490,10 @@ ISSUE_TAG_DOCS = {
     },
     "no-codeowners": {
         "label": "Missing CODEOWNERS",
+        "pass_label": "CODEOWNERS present",
         "sev": "warn",
         "meaning": "No CODEOWNERS file was found at .github/CODEOWNERS, CODEOWNERS, or docs/CODEOWNERS.",
+        "pass_meaning": "A valid CODEOWNERS file is present with no reported errors.",
         "impact": "GitHub cannot auto-request owner reviews or enforce require_code_owner_review.",
         "remediation": "Run with --setup-codeowners to interactively create .github/CODEOWNERS (or add --require-codeowners --apply if also creating a ruleset).",
         "cmd": "export GITHUB_TOKEN=$(gh auth token)\ngithub-ruleset-auditor {target_flag} {owner} -r {repo} --setup-codeowners",
@@ -1498,16 +1508,20 @@ ISSUE_TAG_DOCS = {
     },
     "no-security-md": {
         "label": "Missing SECURITY.md",
+        "pass_label": "SECURITY.md present",
         "sev": "warn",
         "meaning": "No SECURITY.md policy was found in the repository root, .github/, or docs/.",
+        "pass_meaning": "A SECURITY.md policy file is present in this repository.",
         "impact": "External reporters lack clear instructions for privately disclosing vulnerabilities.",
         "remediation": "Add SECURITY.md documenting supported versions and how to report vulnerabilities privately (report-only in the CLI).",
         "cmd": "# Open the repo in your browser, then go to Security > Security policy > Start setup\ngh repo view {full_name} --web\n# Direct URL: {html_url}/security/policy",
     },
     "no-tag-ruleset": {
         "label": "No tag ruleset",
+        "pass_label": "Tag ruleset active",
         "sev": "muted",
         "meaning": "No active tag protection ruleset covers release tags (such as refs/tags/v*).",
+        "pass_meaning": "An active tag protection ruleset covers release tags on this repository.",
         "impact": "Release tags can be moved or deleted, risking tampered or broken releases.",
         "remediation": (
             "Create an active tag ruleset targeting refs/tags/v* (customize with --tag-pattern). "
@@ -1538,13 +1552,19 @@ ISSUE_TAG_DOCS = {
     },
     "no-delete-on-merge": {
         "label": "Auto-delete branch off",
+        "pass_label": "Auto-delete branch enabled",
         "sev": "muted",
         "meaning": "delete_branch_on_merge is disabled on the repository.",
+        "pass_meaning": "delete_branch_on_merge is enabled on this repository. Merged PR head branches are deleted automatically unless protected from deletion.",
         "impact": "Merged PR branches accumulate over time, adding clutter and stale-branch noise.",
         "remediation": (
             "Preview and enable delete_branch_on_merge with --enable-delete-branch-on-merge (or gh repo edit). "
             "Caution: GitHub deletes any merged PR head branch unless it is the default branch or protected from deletion. "
             "If you use promotion branches (for example, development -> stage -> main), protect those branches with a deletion ruleset first or leave this disabled."
+        ),
+        "risk_warning": (
+            "GitHub deletes any merged PR head branch unless it is the default branch or protected by a deletion ruleset. "
+            "If this repo uses promotion branches (such as development -> stage -> main), enabling this can delete development or stage on merge."
         ),
         "cmd": (
             "export GITHUB_TOKEN=$(gh auth token)\n"
@@ -1556,8 +1576,10 @@ ISSUE_TAG_DOCS = {
     },
     "stale-branches": {
         "label": "Stale branches",
+        "pass_label": "No stale branches",
         "sev": "warn",
         "meaning": "One or more non-default branches have had no commits past the stale-branch threshold (default 90 days).",
+        "pass_meaning": "No non-default branches exceed the stale-branch threshold.",
         "impact": "Old branches drift from the default branch and obscure active work.",
         "remediation": "Review and manually delete obsolete branches (the auditor never deletes branches automatically).",
         "cmd": "gh api repos/{full_name}/branches --jq '.[].name'",
@@ -1726,6 +1748,10 @@ def render_html_report(manifest_data: dict, source_label: str = "") -> str:
   .drawer-field input, .drawer-field select { background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .drawer-close { background: var(--chip-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
   .copy-btn { margin-top: 8px; background: var(--info-bg); color: var(--info); border: 1px solid rgba(88,166,255,0.4); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  .copy-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .risk-box { display: none; margin-top: 12px; background: var(--warn-bg); border: 1px solid rgba(210,153,34,0.45); border-radius: 6px; padding: 10px; font-size: 12px; }
+  .risk-box.show { display: block; }
+  .risk-box label { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; cursor: pointer; color: var(--text); }
 </style>
 </head>
 <body>
@@ -1780,6 +1806,10 @@ def render_html_report(manifest_data: dict, source_label: str = "") -> str:
   <p id="drawer-impact"></p>
   <h3>How to remediate</h3>
   <p id="drawer-remediation"></p>
+  <div class="risk-box" id="drawer-risk">
+    <div id="drawer-risk-text"></div>
+    <label><input type="checkbox" id="drawer-risk-ack" /> <span>I understand this risk and want to copy this command.</span></label>
+  </div>
   <div class="drawer-fields" id="drawer-fields"></div>
   <pre class="mono" id="drawer-cmd"></pre>
   <button class="copy-btn" id="drawer-copy" type="button">Copy command</button>
@@ -1841,14 +1871,28 @@ document.getElementById("guide-tbody").innerHTML = Object.entries(TAG_DOCS).map(
 function openDrawer(repoIdx, tagKey, rawLabel, isPassing = false) {
   const r = REPOS[repoIdx];
   const d = TAG_DOCS[tagKey] || { label: rawLabel, sev: "muted", meaning: rawLabel, impact: "See repository details.", remediation: "Inspect the repository settings on GitHub.", cmd: "gh repo view {full_name}" };
-  document.getElementById("drawer-title").textContent = d.label;
+  document.getElementById("drawer-title").textContent = (isPassing && d.pass_label) ? d.pass_label : d.label;
   document.getElementById("drawer-repo").textContent = r.full_name;
   document.getElementById("drawer-sev").innerHTML = isPassing
     ? `<span class="pill ok">passing: ${esc(rawLabel)}</span>`
     : `<span class="pill ${d.sev}">${esc(rawLabel)}</span>`;
-  document.getElementById("drawer-meaning").textContent = d.meaning;
+  document.getElementById("drawer-meaning").textContent = (isPassing && d.pass_meaning) ? d.pass_meaning : d.meaning;
   document.getElementById("drawer-impact").textContent = d.impact;
   document.getElementById("drawer-remediation").textContent = d.remediation;
+  const riskBox = document.getElementById("drawer-risk");
+  const riskAck = document.getElementById("drawer-risk-ack");
+  const copyBtn = document.getElementById("drawer-copy");
+  riskAck.checked = false;
+  if (!isPassing && d.risk_warning) {
+    document.getElementById("drawer-risk-text").textContent = d.risk_warning;
+    riskBox.classList.add("show");
+    copyBtn.disabled = true;
+    riskAck.onchange = () => { copyBtn.disabled = !riskAck.checked; };
+  } else {
+    riskBox.classList.remove("show");
+    copyBtn.disabled = false;
+    riskAck.onchange = null;
+  }
   const values = defaultFieldValues(r);
   const fieldsEl = document.getElementById("drawer-fields");
   const cmdEl = document.getElementById("drawer-cmd");
@@ -1903,9 +1947,10 @@ function renderFilters() {
 }
 function statusPill(idx, val, okText, badText, tagKey) {
   const d = TAG_DOCS[tagKey];
-  const tip = d ? `${d.meaning} Click for details.` : "Click for details.";
-  if (val === true) return `<span class="pill ok clickable" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(okText)}" data-passing="1" title="${esc(tip)}">${esc(okText)}</span>`;
-  if (val === false) return `<span class="pill bad clickable" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(badText)}" data-passing="0" title="${esc(tip)}">${esc(badText)}</span>`;
+  const passTip = d && d.pass_meaning ? `${d.pass_meaning} Click for details.` : "Passing. Click for details.";
+  const failTip = d ? `${d.meaning} Click for details.` : "Click for details.";
+  if (val === true) return `<span class="pill ok clickable" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(okText)}" data-passing="1" title="${esc(passTip)}">${esc(okText)}</span>`;
+  if (val === false) return `<span class="pill bad clickable" data-idx="${idx}" data-tag="${esc(tagKey)}" data-label="${esc(badText)}" data-passing="0" title="${esc(failTip)}">${esc(badText)}</span>`;
   return `<span class="pill muted">n/a</span>`;
 }
 function esc(s) {

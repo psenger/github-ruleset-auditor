@@ -50,9 +50,9 @@ document.
 ```bash
 export GITHUB_TOKEN=$(gh auth token)
 # Preview
-github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge --dry-run
+github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --dry-run
 # Apply
-github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge
+github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners
 ```
 
 ### `inactive-ruleset` - Inactive ruleset
