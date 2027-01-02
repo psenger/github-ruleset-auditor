@@ -1427,9 +1427,9 @@ ISSUE_TAG_DOCS = {
         "cmd": (
             "export GITHUB_TOKEN=$(gh auth token)\n"
             "# Preview\n"
-            "github-ruleset-auditor -u {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge --dry-run\n"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge --dry-run\n"
             "# Apply\n"
-            "github-ruleset-auditor -u {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge"
         ),
     },
     "inactive-ruleset": {
@@ -1486,7 +1486,7 @@ ISSUE_TAG_DOCS = {
         "meaning": "No CODEOWNERS file was found at .github/CODEOWNERS, CODEOWNERS, or docs/CODEOWNERS.",
         "impact": "GitHub cannot auto-request owner reviews or enforce require_code_owner_review.",
         "remediation": "Run with --setup-codeowners to interactively create .github/CODEOWNERS (or add --require-codeowners --apply if also creating a ruleset).",
-        "cmd": "export GITHUB_TOKEN=$(gh auth token)\ngithub-ruleset-auditor -u {owner} -r {repo} --setup-codeowners",
+        "cmd": "export GITHUB_TOKEN=$(gh auth token)\ngithub-ruleset-auditor {target_flag} {owner} -r {repo} --setup-codeowners",
     },
     "codeowners-error": {
         "label": "CODEOWNERS error",
@@ -1502,7 +1502,7 @@ ISSUE_TAG_DOCS = {
         "meaning": "No SECURITY.md policy was found in the repository root, .github/, or docs/.",
         "impact": "External reporters lack clear instructions for privately disclosing vulnerabilities.",
         "remediation": "Add SECURITY.md documenting supported versions and how to report vulnerabilities privately (report-only in the CLI).",
-        "cmd": "open {html_url}/security/policy",
+        "cmd": "# Open the repo in your browser, then go to Security > Security policy > Start setup\ngh repo view {full_name} --web\n# Direct URL: {html_url}/security/policy",
     },
     "no-tag-ruleset": {
         "label": "No tag ruleset",
@@ -1516,7 +1516,7 @@ ISSUE_TAG_DOCS = {
         "cmd": (
             "export GITHUB_TOKEN=$(gh auth token)\n"
             "# Full scan (dry-run)\n"
-            "github-ruleset-auditor -u {owner} --protect-tags --tag-pattern \"{tag_pattern}\" --dry-run\n"
+            "github-ruleset-auditor {target_flag} {owner} --protect-tags --tag-pattern \"{tag_pattern}\" --dry-run\n"
             "# Single repo via API\n"
             "gh api -X POST repos/{full_name}/rulesets --input - <<< '{\"name\":\"release-tag-protection\",\"target\":\"tag\",\"enforcement\":\"active\",\"conditions\":{\"ref_name\":{\"include\":[\"refs/tags/{tag_pattern}\"],\"exclude\":[]}},\"rules\":[{\"type\":\"deletion\"},{\"type\":\"non_fast_forward\"}]}'"
         ),
@@ -1533,7 +1533,7 @@ ISSUE_TAG_DOCS = {
         "cmd": (
             "gh api repos/{full_name}/commits/{default_branch}/check-runs --jq '.check_runs[].name'\n"
             "# When creating a new ruleset:\n"
-            "github-ruleset-auditor -u {owner} -r {repo} --apply --required-status-check \"{check_name}\" --required-status-check-integration-id 15368 --dry-run"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --required-status-check \"{check_name}\" --required-status-check-integration-id 15368 --dry-run"
         ),
     },
     "no-delete-on-merge": {
@@ -1545,9 +1545,9 @@ ISSUE_TAG_DOCS = {
         "cmd": (
             "export GITHUB_TOKEN=$(gh auth token)\n"
             "# Preview\n"
-            "github-ruleset-auditor -u {owner} -r {repo} --enable-delete-branch-on-merge --dry-run\n"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --enable-delete-branch-on-merge --dry-run\n"
             "# Apply\n"
-            "github-ruleset-auditor -u {owner} -r {repo} --enable-delete-branch-on-merge"
+            "github-ruleset-auditor {target_flag} {owner} -r {repo} --enable-delete-branch-on-merge"
         ),
     },
     "stale-branches": {
@@ -1564,7 +1564,7 @@ ISSUE_TAG_DOCS = {
         "meaning": "An API request failed while checking this repository.",
         "impact": "One or more status checks could not be verified and may be incomplete.",
         "remediation": "Confirm token scopes and repository access, then re-audit the single repository.",
-        "cmd": "github-ruleset-auditor -u {owner} -r {repo}",
+        "cmd": "github-ruleset-auditor {target_flag} {owner} -r {repo}",
     },
 }
 
@@ -1719,7 +1719,7 @@ def render_html_report(manifest_data: dict, source_label: str = "") -> str:
   .drawer pre { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 8px 0 0; }
   .drawer-fields { display: grid; gap: 8px; margin-top: 10px; }
   .drawer-field { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
-  .drawer-field input { background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .drawer-field input, .drawer-field select { background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .drawer-close { background: var(--chip-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
   .copy-btn { margin-top: 8px; background: var(--info-bg); color: var(--info); border: 1px solid rgba(88,166,255,0.4); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
 </style>
@@ -1783,8 +1783,9 @@ def render_html_report(manifest_data: dict, source_label: str = "") -> str:
 <script>
 const TAG_DOCS = __TAG_DOCS_JSON__;
 const FIELD_LABELS = {
+  target_flag: "Target type",
   full_name: "Repo (owner/name)",
-  owner: "Owner",
+  owner: "Owner / Org",
   repo: "Repo",
   default_branch: "Default branch",
   html_url: "Repo URL",
@@ -1795,6 +1796,7 @@ function owner(r) { return (r.full_name || "").split("/")[0] || "OWNER"; }
 function repoName(r) { return (r.full_name || "").split("/")[1] || r.full_name; }
 function defaultFieldValues(r) {
   return {
+    target_flag: "-u",
     full_name: r.full_name || "",
     owner: owner(r),
     repo: repoName(r),
@@ -1845,15 +1847,19 @@ function openDrawer(repoIdx, tagKey, rawLabel) {
   const fieldsEl = document.getElementById("drawer-fields");
   const cmdEl = document.getElementById("drawer-cmd");
   const keys = Object.keys(FIELD_LABELS).filter(k => String(d.cmd || "").includes(`{${k}}`));
-  fieldsEl.innerHTML = keys.map(k =>
-    `<label class="drawer-field"><span>${esc(FIELD_LABELS[k])}</span><input type="text" data-key="${esc(k)}" value="${esc(values[k])}" /></label>`
-  ).join("");
+  fieldsEl.innerHTML = keys.map(k => {
+    if (k === "target_flag") {
+      return `<label class="drawer-field"><span>${esc(FIELD_LABELS[k])}</span><select data-key="target_flag"><option value="-u" selected>User (-u)</option><option value="-o">Organization (-o)</option></select></label>`;
+    }
+    return `<label class="drawer-field"><span>${esc(FIELD_LABELS[k])}</span><input type="text" data-key="${esc(k)}" value="${esc(values[k])}" /></label>`;
+  }).join("");
   const updateCmd = () => { cmdEl.textContent = formatCmd(d.cmd, values); };
-  fieldsEl.querySelectorAll("input").forEach(inp => {
-    inp.oninput = () => {
-      values[inp.dataset.key] = inp.value;
+  fieldsEl.querySelectorAll("input, select").forEach(el => {
+    const evt = el.tagName === "SELECT" ? "change" : "input";
+    el.addEventListener(evt, () => {
+      values[el.dataset.key] = el.value;
       updateCmd();
-    };
+    });
   });
   updateCmd();
   document.getElementById("drawer-copy").textContent = "Copy command";

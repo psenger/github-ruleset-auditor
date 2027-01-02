@@ -50,9 +50,9 @@ document.
 ```bash
 export GITHUB_TOKEN=$(gh auth token)
 # Preview
-github-ruleset-auditor -u {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge --dry-run
+github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge --dry-run
 # Apply
-github-ruleset-auditor -u {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge
+github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --require-codeowners --enable-delete-branch-on-merge
 ```
 
 ### `inactive-ruleset` - Inactive ruleset
@@ -130,7 +130,7 @@ gh api -X PATCH repos/{full_name} -f security_and_analysis[dependabot_security_u
 
 ```bash
 export GITHUB_TOKEN=$(gh auth token)
-github-ruleset-auditor -u {owner} -r {repo} --setup-codeowners
+github-ruleset-auditor {target_flag} {owner} -r {repo} --setup-codeowners
 ```
 
 ### `codeowners-error` - CODEOWNERS error
@@ -152,7 +152,9 @@ gh api repos/{full_name}/codeowners/errors
 - **How to remediate:** Add SECURITY.md documenting supported versions and how to report vulnerabilities privately (report-only in the CLI).
 
 ```bash
-open {html_url}/security/policy
+# Open the repo in your browser, then go to Security > Security policy > Start setup
+gh repo view {full_name} --web
+# Direct URL: {html_url}/security/policy
 ```
 
 ### `no-tag-ruleset` - No tag ruleset
@@ -165,7 +167,7 @@ open {html_url}/security/policy
 ```bash
 export GITHUB_TOKEN=$(gh auth token)
 # Full scan (dry-run)
-github-ruleset-auditor -u {owner} --protect-tags --tag-pattern "{tag_pattern}" --dry-run
+github-ruleset-auditor {target_flag} {owner} --protect-tags --tag-pattern "{tag_pattern}" --dry-run
 # Single repo via API
 gh api -X POST repos/{full_name}/rulesets --input - <<< '{"name":"release-tag-protection","target":"tag","enforcement":"active","conditions":{"ref_name":{"include":["refs/tags/{tag_pattern}"],"exclude":[]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}'
 ```
@@ -180,7 +182,7 @@ gh api -X POST repos/{full_name}/rulesets --input - <<< '{"name":"release-tag-pr
 ```bash
 gh api repos/{full_name}/commits/{default_branch}/check-runs --jq '.check_runs[].name'
 # When creating a new ruleset:
-github-ruleset-auditor -u {owner} -r {repo} --apply --required-status-check "{check_name}" --required-status-check-integration-id 15368 --dry-run
+github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --required-status-check "{check_name}" --required-status-check-integration-id 15368 --dry-run
 ```
 
 ### `no-delete-on-merge` - Auto-delete branch off
@@ -193,9 +195,9 @@ github-ruleset-auditor -u {owner} -r {repo} --apply --required-status-check "{ch
 ```bash
 export GITHUB_TOKEN=$(gh auth token)
 # Preview
-github-ruleset-auditor -u {owner} -r {repo} --enable-delete-branch-on-merge --dry-run
+github-ruleset-auditor {target_flag} {owner} -r {repo} --enable-delete-branch-on-merge --dry-run
 # Apply
-github-ruleset-auditor -u {owner} -r {repo} --enable-delete-branch-on-merge
+github-ruleset-auditor {target_flag} {owner} -r {repo} --enable-delete-branch-on-merge
 ```
 
 ### `stale-branches` - Stale branches
@@ -217,5 +219,5 @@ gh api repos/{full_name}/branches --jq '.[].name'
 - **How to remediate:** Confirm token scopes and repository access, then re-audit the single repository.
 
 ```bash
-github-ruleset-auditor -u {owner} -r {repo}
+github-ruleset-auditor {target_flag} {owner} -r {repo}
 ```
