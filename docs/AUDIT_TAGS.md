@@ -190,7 +190,7 @@ github-ruleset-auditor {target_flag} {owner} -r {repo} --apply --required-status
 - **Severity:** `muted`
 - **What it means:** delete_branch_on_merge is disabled on the repository.
 - **Impact:** Merged PR branches accumulate over time, adding clutter and stale-branch noise.
-- **How to remediate:** Preview and enable delete_branch_on_merge with --enable-delete-branch-on-merge (or gh repo edit).
+- **How to remediate:** Preview and enable delete_branch_on_merge with --enable-delete-branch-on-merge (or gh repo edit). Caution: GitHub deletes any merged PR head branch unless it is the default branch or protected from deletion. If you use promotion branches (for example, development -> stage -> main), protect those branches with a deletion ruleset first or leave this disabled.
 
 ```bash
 export GITHUB_TOKEN=$(gh auth token)

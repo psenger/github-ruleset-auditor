@@ -1541,7 +1541,11 @@ ISSUE_TAG_DOCS = {
         "sev": "muted",
         "meaning": "delete_branch_on_merge is disabled on the repository.",
         "impact": "Merged PR branches accumulate over time, adding clutter and stale-branch noise.",
-        "remediation": "Preview and enable delete_branch_on_merge with --enable-delete-branch-on-merge (or gh repo edit).",
+        "remediation": (
+            "Preview and enable delete_branch_on_merge with --enable-delete-branch-on-merge (or gh repo edit). "
+            "Caution: GitHub deletes any merged PR head branch unless it is the default branch or protected from deletion. "
+            "If you use promotion branches (for example, development -> stage -> main), protect those branches with a deletion ruleset first or leave this disabled."
+        ),
         "cmd": (
             "export GITHUB_TOKEN=$(gh auth token)\n"
             "# Preview\n"
