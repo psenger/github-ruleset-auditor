@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2027-01-02
+
+### Added
+- **Interactive HTML audit report (#25, #26):**
+  - Added module-level `ISSUE_TAG_DOCS`, `render_html_report()`, and
+    `write_html_report()` plus CLI flags `--html-report` (writes
+    `ruleset_report_*.html` alongside JSON/CSV) and offline
+    `--report-from-json JSON_FILE` (no `GITHUB_TOKEN` required).
+  - Standalone zero-dependency HTML report with summary cards, search, sorting,
+    multi-select AND filter pills (with counts, toggle-off, and zero-shift
+    match highlighting), collapsible **Tag & Remediation Guide**, hover
+    tooltips, and clickable status pills across all columns (with dedicated
+    passing-state copy).
+  - Click-to-open **Remediation Drawer** with editable command inputs
+    (including `User (-u)` / `Organization (-o)` target selector),
+    cross-platform `SECURITY.md` instructions, promotion-branch risk
+    acknowledgment gating for `delete_branch_on_merge`, and Copy command button.
+  - Added `docs/AUDIT_TAGS.md`, synthetic `octocat/*` screenshots under
+    `docs/images/`, `README.md` feature highlights, and `ruleset_report_*.html`
+    in `.gitignore`.
+  - Added content-level drift detection and `node --check` JS syntax validation
+    in `tests/test_auditor.py`, plus an explicit `Check audit tag docs drift`
+    step in `.github/workflows/ci.yml`.
+
+### Fixed
+- `process_repos()` now uses each repository's actual `repo["owner"]["login"]`
+  instead of reusing the top-level `username`/`org` (preventing 404s and false
+  negatives on collaborator repositories).
+- `get_repos()` now uses `/user/repos` with `visibility` and
+  `affiliation=owner` when fetching `private` or `all` personal repositories
+  for the authenticated user (note: this also excludes collaborator repos from
+  personal `--visibility all` scans).
+
 ## [2.1.0] - 2027-01-02
 
 ### Added
@@ -105,11 +138,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 | Version | Date       | Highlights |
 |---------|------------|------------|
+| 2.2.0   | 2027-01-02 | Interactive HTML audit report, `docs/AUDIT_TAGS.md` + CI drift gate, repo owner and private-repo fetch fixes |
 | 2.1.0   | 2027-01-02 | `required_status_checks` auditing, `integration_id` pinning, and CI workflow parity checks |
 | 2.0.0   | 2027-01-01 | Python 3.10+, security & branch hygiene audits, tag protection, 90% CI coverage gate, 0 Dependabot alerts |
 | 1.0.0   | 2025-12-17 | Initial release |
 
-[Unreleased]: https://github.com/psenger/github-ruleset-auditor/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/psenger/github-ruleset-auditor/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/psenger/github-ruleset-auditor/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/psenger/github-ruleset-auditor/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/psenger/github-ruleset-auditor/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/psenger/github-ruleset-auditor/releases/tag/v1.0.0
