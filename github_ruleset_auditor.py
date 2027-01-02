@@ -1725,7 +1725,7 @@ def render_html_report(manifest_data: dict, source_label: str = "") -> str:
   .pill.warn { background: rgba(210,153,34,0.24); color: #f2cc60; border-color: rgba(210,153,34,0.6); }
   .pill.ok { background: rgba(63,185,80,0.2); color: #56d364; border-color: rgba(63,185,80,0.5); }
   .pill.muted { background: #30363d; color: #c9d1d9; border-color: #484f58; }
-  .pill.match { opacity: 1 !important; font-weight: 800; border-width: 2px; border-color: #ffffff; box-shadow: 0 0 0 1px rgba(88,166,255,0.85), 0 0 8px rgba(88,166,255,0.45); filter: brightness(1.22); }
+  .pill.match { opacity: 1 !important; border-color: #ffffff; box-shadow: 0 0 0 1px #ffffff, 0 0 8px rgba(88,166,255,0.6); filter: brightness(1.3); }
   .pill.dim { opacity: 0.28; }
   .pill.clickable { cursor: pointer; }
   .pill.clickable:hover { opacity: 1; filter: brightness(1.2); }
