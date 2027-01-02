@@ -1149,3 +1149,253 @@ class TestSecurityAndRulesetEnhancements:
 
         mock_post.return_value = Mock(status_code=422, text="bad")
         assert auditor.create_tag_ruleset("o", "r")["success"] is False
+
+
+class TestRequiredStatusChecksAudit:
+    @patch.object(GitHubRulesetAuditor, "get_ruleset_details")
+    @patch.object(GitHubRulesetAuditor, "get_repo_rulesets")
+    def test_check_default_branch_ruleset_missing_status_checks(self, mock_list, mock_details):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_list.return_value = [{"id": 1}]
+        mock_details.return_value = {
+            "id": 1,
+            "name": "default-branch-protection",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+            "rules": [
+                {"type": "deletion"},
+                {"type": "non_fast_forward"},
+                {"type": "pull_request"},
+            ],
+            "bypass_actors": [],
+        }
+        res = auditor.check_default_branch_ruleset("o", "r", "main")
+        assert res["is_fully_protected"] is True
+        assert res["has_required_status_checks"] is False
+        assert res["strict_required_status_checks_policy"] is None
+        assert res["required_status_checks"] == []
+        assert res["unpinned_status_checks"] == []
+
+    @patch.object(GitHubRulesetAuditor, "get_ruleset_details")
+    @patch.object(GitHubRulesetAuditor, "get_repo_rulesets")
+    def test_check_default_branch_ruleset_empty_status_checks(self, mock_list, mock_details):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_list.return_value = [{"id": 1}]
+        mock_details.return_value = {
+            "id": 1,
+            "name": "main-rules",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+            "rules": [
+                {"type": "deletion"},
+                {"type": "non_fast_forward"},
+                {"type": "pull_request"},
+                {
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "strict_required_status_checks_policy": True,
+                        "required_status_checks": [],
+                    },
+                },
+            ],
+            "bypass_actors": [],
+        }
+        res = auditor.check_default_branch_ruleset("o", "r", "main")
+        assert res["has_required_status_checks"] is False
+        assert res["strict_required_status_checks_policy"] is True
+        assert res["required_status_checks"] == []
+
+    @patch.object(GitHubRulesetAuditor, "get_ruleset_details")
+    @patch.object(GitHubRulesetAuditor, "get_repo_rulesets")
+    def test_check_default_branch_ruleset_pinned_and_unpinned_checks(self, mock_list, mock_details):
+        auditor = GitHubRulesetAuditor("tok")
+        mock_list.return_value = [{"id": 1}]
+        mock_details.return_value = {
+            "id": 1,
+            "name": "main-rules",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+            "rules": [
+                {"type": "deletion"},
+                {"type": "non_fast_forward"},
+                {"type": "pull_request"},
+                {
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "strict_required_status_checks_policy": False,
+                        "required_status_checks": [
+                            {"context": "audit", "integration_id": 15368},
+                            {"context": "test"},
+                            {"integration_id": 15368},
+                            "invalid-entry",
+                        ],
+                    },
+                },
+            ],
+            "bypass_actors": [],
+        }
+        res = auditor.check_default_branch_ruleset("o", "r", "main")
+        assert res["has_required_status_checks"] is True
+        assert res["strict_required_status_checks_policy"] is False
+        assert res["required_status_checks"] == [
+            {"context": "audit", "integration_id": 15368},
+            {"context": "test", "integration_id": None},
+        ]
+        assert res["unpinned_status_checks"] == ["test"]
+
+    @patch("requests.post")
+    def test_create_default_ruleset_with_integration_id(self, mock_post):
+        ok = Mock(status_code=201)
+        ok.json.return_value = {"id": 42}
+        mock_post.return_value = ok
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user_id = 1
+
+        res = auditor.create_default_ruleset(
+            "o",
+            "r",
+            required_status_checks=["audit", "test"],
+            strict_status_checks=True,
+            required_status_check_integration_id=15368,
+        )
+        assert res["success"] is True
+        rules = mock_post.call_args[1]["json"]["rules"]
+        rsc = next(r for r in rules if r["type"] == "required_status_checks")
+        assert rsc["parameters"]["strict_required_status_checks_policy"] is True
+        assert rsc["parameters"]["required_status_checks"] == [
+            {"context": "audit", "integration_id": 15368},
+            {"context": "test", "integration_id": 15368},
+        ]
+
+    def test_save_manifest_includes_required_status_checks(self, tmp_path):
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user = {"login": "octocat"}
+        auditor.authenticated_user_id = 1
+        auditor.manifest = [
+            {
+                "repo_name": "app",
+                "full_name": "octocat/app",
+                "default_branch": "main",
+                "html_url": "https://github.com/octocat/app",
+                "has_ruleset": True,
+                "ruleset_name": "default-branch-protection",
+                "enforcement": "active",
+                "is_active": True,
+                "missing_rules": [],
+                "has_required_status_checks": True,
+                "strict_required_status_checks_policy": False,
+                "required_status_checks": [
+                    {"context": "audit", "integration_id": 15368},
+                    {"context": "test", "integration_id": None},
+                ],
+                "unpinned_status_checks": ["test"],
+                "has_legacy_protection": False,
+                "has_codeowners": True,
+                "codeowners_path": ".github/CODEOWNERS",
+                "codeowners_errors": [],
+                "has_security_md": True,
+                "security_md_path": "SECURITY.md",
+                "has_tag_ruleset": False,
+                "secret_scanning": True,
+                "secret_scanning_push_protection": True,
+                "dependabot_security_updates": True,
+                "dependabot_alerts": True,
+                "default_workflow_permissions": "read",
+                "can_approve_pull_request_reviews": False,
+                "delete_branch_on_merge": True,
+                "stale_branch_count": 0,
+                "stale_branches": [],
+                "action_taken": None,
+                "error": None,
+            }
+        ]
+        json_path, csv_path = auditor.save_manifest(str(tmp_path))
+        with open(json_path) as f:
+            data = json.load(f)
+        assert data["with_required_status_checks"] == 1
+        assert data["without_required_status_checks"] == 0
+        assert data["repositories"][0]["required_status_checks"][0]["integration_id"] == 15368
+
+        with open(csv_path) as f:
+            rows = list(csv.DictReader(f))
+        assert rows[0]["has_required_status_checks"] == "True"
+        assert rows[0]["strict_status_checks"] == "False"
+        assert rows[0]["required_status_check_contexts"] == "audit;test"
+        assert rows[0]["unpinned_status_checks"] == "test"
+
+    def test_process_repos_reports_status_check_warnings_and_creation(self, capsys):
+        auditor = GitHubRulesetAuditor("tok")
+        auditor.authenticated_user = {"login": "octocat"}
+        auditor.authenticated_user_id = 1
+        repos = [
+            {"name": "r1", "full_name": "octocat/r1", "default_branch": "main", "html_url": "u1"},
+            {"name": "r2", "full_name": "octocat/r2", "default_branch": "main", "html_url": "u2"},
+            {"name": "r3", "full_name": "octocat/r3", "default_branch": "main", "html_url": "u3"},
+        ]
+        with patch.object(auditor, "get_authenticated_user"), \
+             patch.object(auditor, "get_repos", return_value=repos), \
+             patch.object(auditor, "check_default_branch_ruleset", side_effect=[
+                 {
+                     "has_ruleset": True, "ruleset_name": "p1", "enforcement": "active",
+                     "is_active": True, "missing_rules": [], "is_fully_protected": True,
+                     "has_required_status_checks": False, "strict_required_status_checks_policy": None,
+                     "required_status_checks": [], "unpinned_status_checks": [], "bypass_actors": [],
+                 },
+                 {
+                     "has_ruleset": True, "ruleset_name": "p2", "enforcement": "active",
+                     "is_active": True, "missing_rules": [], "is_fully_protected": True,
+                     "has_required_status_checks": True, "strict_required_status_checks_policy": False,
+                     "required_status_checks": [{"context": "test", "integration_id": None}],
+                     "unpinned_status_checks": ["test"], "bypass_actors": [],
+                 },
+                 {"has_ruleset": False},
+             ]), \
+             patch.object(auditor, "check_tag_protection_ruleset", return_value={"has_tag_ruleset": False}), \
+             patch.object(auditor, "get_legacy_branch_protection", return_value={"has_legacy_protection": False}), \
+             patch.object(auditor, "check_codeowners", return_value={"has_codeowners": False, "codeowners_errors": []}), \
+             patch.object(auditor, "check_security_md", return_value={"has_security_md": False}), \
+             patch.object(auditor, "check_security_and_analysis", return_value={}), \
+             patch.object(auditor, "check_dependabot_alerts", return_value={}), \
+             patch.object(auditor, "check_actions_workflow_permissions", return_value={}), \
+             patch.object(auditor, "check_delete_branch_on_merge", return_value={"delete_branch_on_merge": True}), \
+             patch.object(auditor, "check_stale_branches", return_value={"stale_branch_count": 0, "stale_branches": []}), \
+             patch.object(auditor, "create_default_ruleset", return_value={"success": True}):
+            manifest = auditor.process_repos(
+                username="octocat",
+                apply_ruleset=True,
+                required_status_checks=["audit"],
+                strict_status_checks=True,
+                required_status_check_integration_id=15368,
+            )
+
+        out = capsys.readouterr().out
+        assert "required_status_checks: missing or empty" in out
+        assert "strict_required_status_checks_policy: disabled" in out
+        assert "Unpinned status checks (no integration_id): test" in out
+        assert manifest[2]["has_required_status_checks"] is True
+        assert manifest[2]["required_status_checks"] == [{"context": "audit", "integration_id": 15368}]
+        assert manifest[2]["unpinned_status_checks"] == []
+
+    def test_main_single_repo_reports_status_checks(self, capsys):
+        repo_resp = Mock(status_code=200)
+        repo_resp.json.return_value = {"default_branch": "main", "delete_branch_on_merge": True}
+        with patch("sys.argv", ["prog", "-u", "octocat", "-r", "my-repo", "-t", "tok"]), \
+             patch.object(GitHubRulesetAuditor, "get_authenticated_user"), \
+             patch("requests.get", return_value=repo_resp), \
+             patch.object(GitHubRulesetAuditor, "check_default_branch_ruleset", return_value={
+                 "has_ruleset": True, "ruleset_name": "main-rules", "enforcement": "active",
+                 "is_active": True, "missing_rules": [], "is_fully_protected": True,
+                 "has_required_status_checks": True, "strict_required_status_checks_policy": False,
+                 "required_status_checks": [{"context": "test", "integration_id": None}],
+                 "unpinned_status_checks": ["test"],
+             }), \
+             patch.object(GitHubRulesetAuditor, "get_legacy_branch_protection", return_value={"has_legacy_protection": False}), \
+             patch.object(GitHubRulesetAuditor, "check_codeowners", return_value={"has_codeowners": False, "codeowners_errors": []}), \
+             patch.object(GitHubRulesetAuditor, "check_stale_branches", return_value={"stale_branch_count": 0, "stale_branches": []}):
+            from github_ruleset_auditor import main
+            main()
+
+        out = capsys.readouterr().out
+        assert "required_status_checks: test" in out
+        assert "strict_required_status_checks_policy: disabled" in out
+        assert "Unpinned status checks (no integration_id): test" in out

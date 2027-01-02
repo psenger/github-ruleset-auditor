@@ -114,8 +114,8 @@ The `~DEFAULT_BRANCH` reference automatically targets whatever branch is set as 
         "parameters": {
             "strict_required_status_checks_policy": True,
             "required_status_checks": [
-                {"context": "ci/build"},
-                {"context": "ci/test"}
+                {"context": "ci/build", "integration_id": 15368},
+                {"context": "ci/test", "integration_id": 15368}
             ]
         }
     }
