@@ -627,6 +627,106 @@ class GitHubRulesetAuditor:
             "unpinned_status_checks": [],
         }
 
+    def check_ci_status_check_parity(
+        self,
+        owner: str,
+        repo: str,
+        default_branch: str,
+        required_status_checks: Optional[list] = None,
+    ) -> dict:
+        """Compare observed CI check runs against ruleset required_status_checks."""
+        workflows_url = f"{self.base_url}/repos/{owner}/{repo}/contents/.github/workflows"
+        wf_resp = requests.get(workflows_url, headers=self.headers)
+        if wf_resp.status_code == 404:
+            return {
+                "has_workflows": False,
+                "observed_check_runs": [],
+                "unrequired_ci_jobs": [],
+                "missing_ci_contexts": [],
+                "mismatched_integration_ids": [],
+                "error": None,
+            }
+        if wf_resp.status_code != 200:
+            return {
+                "has_workflows": None,
+                "observed_check_runs": [],
+                "unrequired_ci_jobs": [],
+                "missing_ci_contexts": [],
+                "mismatched_integration_ids": [],
+                "error": f"{wf_resp.status_code}: {wf_resp.text}",
+            }
+
+        wf_entries = wf_resp.json()
+        has_yaml = isinstance(wf_entries, list) and any(
+            isinstance(e, dict) and str(e.get("name", "")).endswith((".yml", ".yaml"))
+            for e in wf_entries
+        )
+        if not has_yaml:
+            return {
+                "has_workflows": False,
+                "observed_check_runs": [],
+                "unrequired_ci_jobs": [],
+                "missing_ci_contexts": [],
+                "mismatched_integration_ids": [],
+                "error": None,
+            }
+
+        checks_url = f"{self.base_url}/repos/{owner}/{repo}/commits/{default_branch}/check-runs"
+        checks_resp = requests.get(checks_url, headers=self.headers, params={"per_page": 100})
+        if checks_resp.status_code != 200:
+            return {
+                "has_workflows": True,
+                "observed_check_runs": [],
+                "unrequired_ci_jobs": [],
+                "missing_ci_contexts": [],
+                "mismatched_integration_ids": [],
+                "error": f"{checks_resp.status_code}: {checks_resp.text}",
+            }
+
+        observed_map = {}
+        for cr in checks_resp.json().get("check_runs", []):
+            if not isinstance(cr, dict):
+                continue
+            name = cr.get("name")
+            if not name:
+                continue
+            app_id = (cr.get("app") or {}).get("id")
+            if name not in observed_map:
+                observed_map[name] = app_id
+
+        required_by_context = {
+            c["context"]: c.get("integration_id")
+            for c in (required_status_checks or [])
+            if isinstance(c, dict) and c.get("context")
+        }
+
+        unrequired = sorted(name for name in observed_map if name not in required_by_context)
+        missing = sorted(ctx for ctx in required_by_context if ctx not in observed_map)
+        mismatched = []
+        for ctx in sorted(required_by_context):
+            if ctx not in observed_map:
+                continue
+            expected_id = observed_map[ctx]
+            actual_id = required_by_context[ctx]
+            if expected_id is not None and actual_id != expected_id:
+                mismatched.append({
+                    "context": ctx,
+                    "expected_integration_id": expected_id,
+                    "actual_integration_id": actual_id,
+                })
+
+        return {
+            "has_workflows": True,
+            "observed_check_runs": [
+                {"context": name, "integration_id": observed_map[name]}
+                for name in sorted(observed_map)
+            ],
+            "unrequired_ci_jobs": unrequired,
+            "missing_ci_contexts": missing,
+            "mismatched_integration_ids": mismatched,
+            "error": None,
+        }
+
     def check_default_branch_ruleset(self, owner: str, repo: str, default_branch: str) -> dict:
         """Check if a ruleset protecting the default branch exists."""
         rulesets = self.get_repo_rulesets(owner, repo)
@@ -856,6 +956,12 @@ class GitHubRulesetAuditor:
             print(f"[{i}/{len(repos)}] {full_name} (branch: {default_branch})")
 
             ruleset_status = self.check_default_branch_ruleset(owner, repo_name, default_branch)
+            ci_parity_status = self.check_ci_status_check_parity(
+                owner,
+                repo_name,
+                default_branch,
+                required_status_checks=ruleset_status.get("required_status_checks"),
+            )
             tag_ruleset_status = self.check_tag_protection_ruleset(owner, repo_name)
             legacy_status = self.get_legacy_branch_protection(owner, repo_name, default_branch)
             codeowners_status = self.check_codeowners(owner, repo_name)
@@ -923,6 +1029,10 @@ class GitHubRulesetAuditor:
                 "strict_required_status_checks_policy": ruleset_status.get("strict_required_status_checks_policy"),
                 "required_status_checks": ruleset_status.get("required_status_checks", []),
                 "unpinned_status_checks": ruleset_status.get("unpinned_status_checks", []),
+                "has_workflows": ci_parity_status.get("has_workflows"),
+                "unrequired_ci_jobs": ci_parity_status.get("unrequired_ci_jobs", []),
+                "missing_ci_contexts": ci_parity_status.get("missing_ci_contexts", []),
+                "mismatched_integration_ids": ci_parity_status.get("mismatched_integration_ids", []),
                 "has_legacy_protection": legacy_status.get("has_legacy_protection"),
                 "has_codeowners": codeowners_status.get("has_codeowners"),
                 "codeowners_path": codeowners_status.get("codeowners_path"),
@@ -1017,6 +1127,25 @@ class GitHubRulesetAuditor:
                     unpinned = ruleset_status.get("unpinned_status_checks", [])
                     if unpinned:
                         print(f"    ⚠ Unpinned status checks (no integration_id): {', '.join(unpinned)}")
+
+            if ci_parity_status.get("error"):
+                print(f"    ⚠ CI parity: error ({ci_parity_status.get('error')})")
+            elif ci_parity_status.get("has_workflows"):
+                unreq = ci_parity_status.get("unrequired_ci_jobs", [])
+                miss = ci_parity_status.get("missing_ci_contexts", [])
+                mism = ci_parity_status.get("mismatched_integration_ids", [])
+                if unreq:
+                    print(f"    ⚠ CI jobs not required in ruleset: {', '.join(unreq)}")
+                if miss:
+                    print(f"    ⚠ Required checks not observed on {default_branch}: {', '.join(miss)}")
+                if mism:
+                    details = ", ".join(
+                        f"{m['context']} (expected {m['expected_integration_id']}, got {m['actual_integration_id']})"
+                        for m in mism
+                    )
+                    print(f"    ⚠ Integration ID mismatch: {details}")
+                if not unreq and not miss and not mism and ci_parity_status.get("observed_check_runs"):
+                    print("    ✓ CI parity: all observed checks required and matched")
             elif ruleset_status.get("error"):
                 print(f"    ⚠ Error: {ruleset_status.get('error')}")
             elif legacy_status.get("has_legacy_protection"):
@@ -1115,6 +1244,8 @@ class GitHubRulesetAuditor:
                 "has_ruleset", "ruleset_name", "enforcement", "is_active",
                 "missing_rules", "has_required_status_checks", "strict_status_checks",
                 "required_status_check_contexts", "unpinned_status_checks",
+                "has_workflows", "unrequired_ci_jobs",
+                "missing_ci_contexts", "mismatched_integration_ids",
                 "has_legacy_protection", "has_codeowners",
                 "codeowners_path", "codeowners_errors_count",
                 "has_security_md", "security_md_path", "has_tag_ruleset",
@@ -1141,6 +1272,10 @@ class GitHubRulesetAuditor:
                     entry.get("strict_required_status_checks_policy"),
                     ";".join(c["context"] for c in entry.get("required_status_checks", [])),
                     ";".join(entry.get("unpinned_status_checks", [])),
+                    entry.get("has_workflows"),
+                    ";".join(entry.get("unrequired_ci_jobs", [])),
+                    ";".join(entry.get("missing_ci_contexts", [])),
+                    ";".join(m["context"] for m in entry.get("mismatched_integration_ids", [])),
                     entry.get("has_legacy_protection"),
                     entry.get("has_codeowners"),
                     entry.get("codeowners_path"),
@@ -1377,6 +1512,12 @@ def main():
 
         # Check current status
         status = auditor.check_default_branch_ruleset(owner, args.repo, default_branch)
+        ci_parity = auditor.check_ci_status_check_parity(
+            owner,
+            args.repo,
+            default_branch,
+            required_status_checks=status.get("required_status_checks"),
+        )
         legacy = auditor.get_legacy_branch_protection(owner, args.repo, default_branch)
         codeowners = auditor.check_codeowners(owner, args.repo)
         dom_status = auditor.check_delete_branch_on_merge(owner, args.repo, repo_data=repo)
@@ -1411,6 +1552,25 @@ def main():
                 unpinned = status.get("unpinned_status_checks", [])
                 if unpinned:
                     print(f"Unpinned status checks (no integration_id): {', '.join(unpinned)}")
+
+        if ci_parity.get("error"):
+            print(f"CI parity: error ({ci_parity.get('error')})")
+        elif ci_parity.get("has_workflows"):
+            unreq = ci_parity.get("unrequired_ci_jobs", [])
+            miss = ci_parity.get("missing_ci_contexts", [])
+            mism = ci_parity.get("mismatched_integration_ids", [])
+            if unreq:
+                print(f"CI jobs not required in ruleset: {', '.join(unreq)}")
+            if miss:
+                print(f"Required checks not observed on {default_branch}: {', '.join(miss)}")
+            if mism:
+                details = ", ".join(
+                    f"{m['context']} (expected {m['expected_integration_id']}, got {m['actual_integration_id']})"
+                    for m in mism
+                )
+                print(f"Integration ID mismatch: {details}")
+            if not unreq and not miss and not mism and ci_parity.get("observed_check_runs"):
+                print("CI parity: all observed checks required and matched")
         elif legacy.get("has_legacy_protection"):
             print("Status: No ruleset (has legacy branch protection)")
         else:

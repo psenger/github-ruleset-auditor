@@ -30,8 +30,10 @@ you apply modern GitHub Rulesets (plus optional tag protection and
   `enforcement == "active"` and required rule completeness (`deletion`,
   `non_fast_forward`, `pull_request`), audits `required_status_checks`
   (presence, `strict_required_status_checks_policy`, contexts, and unpinned
-  `integration_id` entries), detects legacy branch protection, and checks tag
-  protection rulesets.
+  `integration_id` entries), checks CI parity against observed default-branch
+  check runs (unrequired jobs, missing contexts, and `integration_id`
+  mismatches), detects legacy branch protection, and checks tag protection
+  rulesets.
 - **Branch lifecycle hygiene:** Reports `delete_branch_on_merge` status (with
   opt-in `--enable-delete-branch-on-merge`) and flags stale non-default branches
   older than `--stale-branch-days` (report-only; never auto-deletes).
@@ -185,6 +187,9 @@ github-ruleset-auditor --from-csv ruleset_manifest_20270101_120000.csv
 - Creating rulesets or changing repo settings requires admin permissions.
 - Personal repositories use `RepositoryRole` `5` (Maintain) as the default
   bypass actor; see [Issue #16](https://github.com/psenger/github-ruleset-auditor/issues/16).
+- CI parity compares ruleset `required_status_checks` against check runs
+  observed on the repository's default branch (when `.github/workflows/`
+  contains YAML workflow files).
 - Plan-dependent `copilot_code_review` and `code_scanning` rules are not
   implemented; see [Issue #15](https://github.com/psenger/github-ruleset-auditor/issues/15).
 
